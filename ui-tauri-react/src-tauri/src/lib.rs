@@ -163,7 +163,9 @@ fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
         ],
     )?;
 
-    let tray_builder = TrayIconBuilder::new()
+    // Fixed ID: the default contains the process ID, and KDE Plasma saves each icon's
+    // visibility setting under this ID, so a default ID loses the setting on every launch.
+    let tray_builder = TrayIconBuilder::with_id("zenbook-duo-control")
         .menu(&menu)
         .tooltip("Zenbook Duo Control")
         .on_menu_event(move |app, event| {
