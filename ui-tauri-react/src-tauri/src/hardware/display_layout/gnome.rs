@@ -1,7 +1,12 @@
 use super::*;
 
 pub(super) fn get_gnome_display_layout() -> Result<DisplayLayout, String> {
-    let output = compositor::command_output("gdctl", &["show"])?;
+    gdctl_display_layout("gdctl")
+}
+
+/// The layout as `program` (gdctl, or the bundled one for Muffin) shows it.
+pub(super) fn gdctl_display_layout(program: &str) -> Result<DisplayLayout, String> {
+    let output = compositor::command_output(program, &["show"])?;
 
     if !output.status.success() {
         return Err(format!(
@@ -372,8 +377,11 @@ pub(super) fn apply_gnome_display_layout(layout: &DisplayLayout) -> Result<(), S
 
     let current_layout = get_gnome_display_layout().ok();
     let args = gnome_set_args(layout, current_layout.as_ref())?;
+    run_gdctl_set("gdctl", &args)
+}
 
-    let output = compositor::command_output("gdctl", &args)?;
+pub(super) fn run_gdctl_set(program: &str, args: &[String]) -> Result<(), String> {
+    let output = compositor::command_output(program, args)?;
 
     if !output.status.success() {
         return Err(format!(
@@ -391,7 +399,7 @@ pub(super) fn apply_gnome_display_layout(layout: &DisplayLayout) -> Result<(), S
 /// 5/3 or 1.7476 on a 2880x1800 panel), so a y offset computed from the requested
 /// scale leaves a gap and mutter rejects the config as "not adjacent". Such a panel
 /// is placed with `--below`, letting gdctl compute the edge from the applied scale.
-fn secondary_stacked_below_primary(layout: &DisplayLayout) -> Option<usize> {
+pub(super) fn secondary_stacked_below_primary(layout: &DisplayLayout) -> Option<usize> {
     let primary = layout
         .displays
         .iter()
@@ -407,12 +415,27 @@ pub(super) fn gnome_set_args(
     layout: &DisplayLayout,
     current_layout: Option<&DisplayLayout>,
 ) -> Result<Vec<String>, String> {
-    let stacked_secondary = secondary_stacked_below_primary(layout);
+    let mut args: Vec<String> = vec!["set".into(), "--layout-mode".into(), "logical".into()];
+    args.extend(logical_monitor_args(
+        layout,
+        current_layout,
+        secondary_stacked_below_primary(layout).is_some(),
+    )?);
+    Ok(args)
+}
 
+/// The `--logical-monitor` arguments for `layout`, whose positions are in the
+/// compositor's own layout mode. `stacked_secondary` places the bottom panel
+/// with `--below` instead of its y.
+pub(super) fn logical_monitor_args(
+    layout: &DisplayLayout,
+    current_layout: Option<&DisplayLayout>,
+    stacked_secondary: bool,
+) -> Result<Vec<String>, String> {
     // gdctl resolves --below against monitors configured earlier on the command
     // line, so the top panel goes first when the bottom one is placed relative to it.
     let mut ordered: Vec<&DisplayInfo> = layout.displays.iter().collect();
-    if stacked_secondary.is_some() {
+    if stacked_secondary {
         ordered.sort_by_key(|d| d.connector != PRIMARY_INTERNAL_CONNECTOR);
     }
 
@@ -439,13 +462,13 @@ pub(super) fn gnome_set_args(
 
     // Build gdctl set command in logical-monitor mode.
     // Keep the transform semantics aligned with `gdctl set --help`.
-    let mut args: Vec<String> = vec!["set".into(), "--layout-mode".into(), "logical".into()];
+    let mut args: Vec<String> = Vec::new();
     let mut primary_used = false;
 
     for display in ordered {
         if display.refresh_policy == RefreshPolicy::Dynamic {
             return Err(format!(
-                "Dynamic refresh is not supported for {} on GNOME",
+                "Dynamic refresh is not supported for {} on this desktop",
                 display.connector
             ));
         }
@@ -464,7 +487,7 @@ pub(super) fn gnome_set_args(
         args.push(gnome_mode_arg(display, current_layout));
         args.push("--x".into());
         args.push((display.x + shift_x).to_string());
-        if stacked_secondary.is_some() && display.connector == SECONDARY_INTERNAL_CONNECTOR {
+        if stacked_secondary && display.connector == SECONDARY_INTERNAL_CONNECTOR {
             args.push("--below".into());
             args.push(PRIMARY_INTERNAL_CONNECTOR.into());
         } else {
@@ -497,11 +520,11 @@ fn gnome_scale() -> Result<f64, String> {
         .find(|display| display.primary)
         .or_else(|| layout.displays.first())
         .map(|display| display.scale.max(0.1))
-        .ok_or_else(|| "No GNOME displays available".to_string())
+        .ok_or_else(|| "No displays available".to_string())
 }
 
-fn gnome_logical_monitor_count() -> Result<usize, String> {
-    let output = compositor::command_output("gdctl", &["show"])?;
+fn gnome_logical_monitor_count(program: &str) -> Result<usize, String> {
+    let output = compositor::command_output(program, &["show"])?;
 
     if !output.status.success() {
         return Err(format!(
@@ -517,6 +540,11 @@ fn gnome_logical_monitor_count() -> Result<usize, String> {
 }
 
 pub(super) fn set_gnome_orientation(orientation: &Orientation) -> Result<(), String> {
+    set_gdctl_orientation("gdctl", orientation)
+}
+
+/// Places the panels relative to each other, so it holds in every layout mode.
+pub(super) fn set_gdctl_orientation(program: &str, orientation: &Orientation) -> Result<(), String> {
     let scale = format!("{:.6}", gnome_scale()?);
     let transform = match orientation {
         Orientation::Normal => None,
@@ -525,7 +553,7 @@ pub(super) fn set_gnome_orientation(orientation: &Orientation) -> Result<(), Str
         Orientation::Inverted => Some("180"),
     };
 
-    let logical_count = gnome_logical_monitor_count().unwrap_or(1);
+    let logical_count = gnome_logical_monitor_count(program).unwrap_or(1);
     let mut args = vec![
         "set".to_string(),
         "--logical-monitor".to_string(),
@@ -569,6 +597,6 @@ pub(super) fn set_gnome_orientation(orientation: &Orientation) -> Result<(), Str
         }
     }
 
-    run_command("gdctl", &args)
+    run_command(program, &args)
 }
 

@@ -3,6 +3,7 @@ use crate::hardware::duo::{
     SECONDARY_INTERNAL_CONNECTOR,
 };
 mod adapters;
+pub(crate) mod cinnamon;
 mod gnome;
 mod hyprland;
 mod kde;
@@ -579,6 +580,53 @@ Logical monitors:
         let top = gdctl_logical_monitor_args(&args, PRIMARY_INTERNAL_CONNECTOR);
         assert!(top.windows(2).any(|w| w[0] == "--y" && w[1] == "0"));
         assert!(top.iter().any(|a| a == "--primary"));
+    }
+
+    fn has_arg_pair(args: &[String], name: &str, value: &str) -> bool {
+        args.windows(2).any(|w| w[0] == name && w[1] == value)
+    }
+
+    #[test]
+    fn cinnamon_uses_one_whole_scale_and_no_layout_mode() {
+        // The app's default 1.67 is not a scale Muffin takes on X11.
+        let mut top = test_display(PRIMARY_INTERNAL_CONNECTOR);
+        let mut bottom = test_display(SECONDARY_INTERNAL_CONNECTOR);
+        top.scale = 5.0 / 3.0;
+        bottom.scale = 5.0 / 3.0;
+        let layout = normalize_display_layout(DisplayLayout { displays: vec![top, bottom] });
+
+        let args = cinnamon::cinnamon_set_args(&layout, None).expect("args should build");
+
+        assert!(!args.iter().any(|a| a == "--layout-mode"));
+        for connector in [PRIMARY_INTERNAL_CONNECTOR, SECONDARY_INTERNAL_CONNECTOR] {
+            let monitor = gdctl_logical_monitor_args(&args, connector);
+            assert!(has_arg_pair(monitor, "--scale", "2.000000"));
+        }
+        let bottom = gdctl_logical_monitor_args(&args, SECONDARY_INTERNAL_CONNECTOR);
+        assert!(has_arg_pair(bottom, "--below", PRIMARY_INTERNAL_CONNECTOR));
+    }
+
+    #[test]
+    fn cinnamon_converts_positions_between_physical_and_logical_pixels() {
+        let mut top = test_display(PRIMARY_INTERNAL_CONNECTOR);
+        let mut external = test_display("HDMI-1");
+        top.scale = 2.0;
+        external.scale = 2.0;
+        external.x = 2880;
+        let shown = DisplayLayout { displays: vec![top, external] };
+
+        let logical = cinnamon::to_logical_positions(shown);
+        assert_eq!(logical.displays[1].x, 1440);
+
+        let args = cinnamon::cinnamon_set_args(&logical, None).expect("args should build");
+        assert!(has_arg_pair(gdctl_logical_monitor_args(&args, "HDMI-1"), "--x", "2880"));
+    }
+
+    #[test]
+    fn cinnamon_rounds_scales_to_the_ones_muffin_takes() {
+        for (requested, applied) in [(1.0, 1.0), (1.25, 1.0), (1.67, 2.0), (2.0, 2.0), (4.0, 3.0)] {
+            assert_eq!(cinnamon::whole_scale(requested), applied);
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ The README is for users only. Architecture, checks and maintainer rules live her
 
 - **Rust system daemon** (`zenbook-duo-rust-daemon.service`): owns hardware state, policy, persistence, privileged operations, logs/events, Bluetooth hotkeys and daemon IPC.
 - **Rust lifecycle hook** (`zenbook-duo-rust-lifecycle.service`): boot, shutdown and sleep phases.
-- **Rust session agent** (`zenbook-duo-session-agent.service`, user unit): compositor-bound work only: GNOME/KDE/Hyprland/niri display changes, brightness sync, rotation, notifications. It follows whichever desktop is running, so one install serves every desktop on the machine.
+- **Rust session agent** (`zenbook-duo-session-agent.service`, user unit): compositor-bound work only: GNOME/KDE/Hyprland/niri/Cinnamon display changes, brightness sync, rotation, notifications. It follows whichever desktop is running, so one install serves every desktop on the machine.
 - **Tauri/React Control Panel** (`ui-tauri-react/`): a client of the daemon and session APIs; it never owns hardware policy.
 - **Bash installers**: `install.sh` detects the desktop and runs `setup-<desktop>.sh`, thin wrappers over the shared `setup-common.sh`; `install-rust-runtime.sh` builds and installs the runtime under `/usr/local/libexec/zenbook-duo`; `install-ui.sh` builds and installs the app.
 
@@ -18,10 +18,13 @@ Display backends:
 | KDE Plasma (Wayland) | `setup-kde.sh` | `kscreen-doctor` |
 | Hyprland | `setup-hyprland.sh` | `hyprctl` |
 | niri | `setup-niri.sh` | `niri msg` |
+| Cinnamon (X11) | `setup-cinnamon.sh` | `gdctl-muffin` (bundled), `xinput` for touch, `xset` for screen power |
 
 Hyprland 0.57 replaced `hyprland.conf` with `hyprland.lua` and removed `hyprctl keyword` and old-style `dispatch`. All Hyprland writes go through `compositor::hyprland_write`, which sends Lua through `hyprctl eval` and falls back to the old syntax only when Hyprland answers `unknown request`. hyprctl exits 0 for `unknown request`, so callers must check the reply, not just the exit status. The installer writes the session snippet as both `zenbook-duo.lua` and `zenbook-duo.conf`.
 
 The Hyprland backend only reconfigures the two internal panels found through DRM eDP metadata. Nonstandard connector names can be set with `ZENBOOK_DUO_UPPER_CONNECTOR` and `ZENBOOK_DUO_LOWER_CONNECTOR` in the session agent's environment.
+
+`gdctl-muffin` is `gdctl` from Mutter 50.1 with its bus name, interface and path pointed at Muffin; to update it, take a newer `gdctl` and change those three constants again. Muffin on X11 works in physical pixels and accepts one whole-number scale for all screens, so `display_layout/cinnamon.rs` converts positions and rounds scales; it also rejects `--layout-mode`. Muffin rewrites the touch mapping after every layout change and puts the lower panel's touch on the top screen, so the session agent maps touch again on each `MonitorsChanged`. The same signal clears `session_agent/layout_cache.rs`, which answers the daemon's once-a-second layout requests without starting `gdctl-muffin` each time. An X11 session has no compositor socket: Cinnamon counts as running while Muffin owns its bus name. The screen cycle key turns the screens off with `xset dpms`, not Muffin's `PowerSaveMode`: input wakes X's screens without Muffin noticing, and it then ignores the next "off". Cinnamon's own screen blanking does go through `PowerSaveMode`, which the keyboard backlight follows. External screens on docking are not supported there yet.
 
 ## GNOME Shell extension (third-party)
 
@@ -74,7 +77,7 @@ It updates `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock` and `
 - Keep common installer behavior in `setup-common.sh`; desktop wrappers only add backend packages and manual dependency hints.
 - Keep settings defaults aligned across `setup-common.sh`, Rust `DuoSettings::default` and frontend `DEFAULT_DUO_SETTINGS`.
 - Keep the daemon authoritative and the session agent narrow (see Architecture).
-- Preserve GNOME, KDE, Hyprland and niri parity when changing shared behavior.
+- Preserve GNOME, KDE, Hyprland, niri and Cinnamon parity when changing shared behavior.
 - Update `tests/install-stdin-test.sh` whenever supported desktops, package managers, service units, defaults or installer entrypoints change.
 - Keep the README user-facing: what a Duo owner needs to check support, install, fix a problem or uninstall. Developer detail goes here.
 - No personal data in the repo: no real emails, home paths or machine names.

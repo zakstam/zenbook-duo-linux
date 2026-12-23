@@ -1173,30 +1173,78 @@ pub(crate) fn open_emoji_picker(user: Option<&str>) {
         return;
     }
 
-    launch_in_user_session(user, uid, &["gnome-characters"]);
+    launch_in_user_session(
+        user,
+        uid,
+        &["gnome-characters"],
+        Some(MissingProgram {
+            title: "No emoji picker installed",
+            body: "Install GNOME Characters (package gnome-characters) to use this key.",
+        }),
+    );
+}
+
+/// What to tell the user when a key's program is not installed.
+#[derive(Clone, Copy)]
+pub(crate) struct MissingProgram {
+    title: &'static str,
+    body: &'static str,
 }
 
 /// Starts a program for `user` as an app of their own session (a transient
 /// systemd user service), not as a child of the daemon: otherwise it would
 /// run in the daemon's system service, outside the login session (logind
 /// and portals don't know it), and be stopped whenever the daemon restarts.
-pub(crate) fn launch_in_user_session(user: &str, uid: u32, program: &[&str]) {
+/// `missing` is shown as a notification when the program is not installed.
+pub(crate) fn launch_in_user_session(
+    user: &str,
+    uid: u32,
+    program: &[&str],
+    missing: Option<MissingProgram>,
+) {
     let child = user_session_command(user, uid)
         .args(["systemd-run", "--user", "--quiet", "--collect", "--"])
         .args(program)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn();
+    let program = program.join(" ");
     match child {
         // systemd-run returns once the program is started: reap it then.
-        Ok(mut child) => {
+        Ok(child) => {
+            let user = user.to_string();
             std::thread::spawn(move || {
-                let _ = child.wait();
+                let Ok(output) = child.wait_with_output() else {
+                    return;
+                };
+                if output.status.success() {
+                    return;
+                }
+                let error = String::from_utf8_lossy(&output.stderr);
+                log_error(&format!("Could not start {program}: {}", error.trim()));
+                if let Some(missing) = missing.filter(|_| is_missing_program(&error)) {
+                    notify_in_session(&user, uid, "dialog-information", "missing-program", missing.title, missing.body);
+                }
             });
         }
-        Err(err) => log_error(&format!("Could not start {}: {err}", program.join(" "))),
+        Err(err) => log_error(&format!("Could not start {program}: {err}")),
     }
+}
+
+/// Whether systemd-run failed because the program is not installed.
+fn is_missing_program(systemd_run_error: &str) -> bool {
+    systemd_run_error.contains("Failed to find executable")
+}
+
+/// A short notification in the user's session; a newer one with the same `tag`
+/// replaces it. Blocks until notify-send is done.
+fn notify_in_session(user: &str, uid: u32, icon: &str, tag: &str, title: &str, body: &str) {
+    let _ = user_session_command(user, uid)
+        .args(["notify-send", "--transient", "-a", "Zenbook Duo", "-i", icon, "-h"])
+        .arg(format!("string:x-canonical-private-synchronous:zenbook-duo-{tag}"))
+        .args([title, body])
+        .status();
 }
 
 /// The ASUS hub key: opens the Zenbook Duo Control Panel (or brings it to
@@ -1208,7 +1256,15 @@ pub(crate) fn open_control_panel(user: Option<&str>) {
     let Ok(Some(account)) = nix::unistd::User::from_name(user) else {
         return;
     };
-    launch_in_user_session(user, account.uid.as_raw(), &["zenbook-duo-control"]);
+    launch_in_user_session(
+        user,
+        account.uid.as_raw(),
+        &["zenbook-duo-control"],
+        Some(MissingProgram {
+            title: "Zenbook Duo Control is not installed",
+            body: "This key opens it. Run install-ui.sh from zenbook-duo-linux to install it.",
+        }),
+    );
 }
 
 /// A command that runs as `user` inside their desktop session (dbus + display env).
@@ -1255,20 +1311,7 @@ pub(crate) fn notify_fn_lock(user: Option<&str>, locked: bool) {
         let Ok(Some(account)) = nix::unistd::User::from_name(&user) else {
             return;
         };
-        let _ = user_session_command(&user, account.uid.as_raw())
-            .args([
-                "notify-send",
-                "--transient",
-                "-a",
-                "Zenbook Duo",
-                "-i",
-                "input-keyboard",
-                "-h",
-                "string:x-canonical-private-synchronous:zenbook-duo-fn-lock",
-                title,
-                body,
-            ])
-            .status();
+        notify_in_session(&user, account.uid.as_raw(), "input-keyboard", "fn-lock", title, body);
     });
 }
 
@@ -1356,6 +1399,16 @@ fn ensure_dir(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_program_that_is_not_installed_counts_as_missing() {
+        // As systemd-run 259 prints it.
+        assert!(is_missing_program(
+            "Failed to find executable gnome-characters: No such file or directory\n"
+        ));
+        assert!(!is_missing_program("Failed to connect to user scope bus via local transport"));
+        assert!(!is_missing_program(""));
+    }
 
     #[test]
     fn brightness_step_uses_five_percent_chunks() {

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Uninstallation script for ASUS Zenbook Duo Linux dual-screen management.
-# Reverses everything installed by setup-gnome.sh/setup-kde.sh/setup-niri.sh/setup-hyprland.sh
+# Reverses everything installed by setup-gnome.sh/setup-kde.sh/setup-niri.sh/setup-hyprland.sh/setup-cinnamon.sh
 # and (optionally) the UI app.
 
 echo "Uninstalling Zenbook Duo Linux..."

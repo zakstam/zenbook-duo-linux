@@ -27,8 +27,10 @@ import { IconDeviceFloppy, IconKeyboard, IconPlayerPause, IconPlayerPlay, IconRo
 
 export default function Settings() {
   const connectionType = useStoreSelector((s) => s.status.connectionType);
-  // Backlight sleep uses GNOME's idle monitor; other desktops don't run it.
-  const onGnome = useStoreSelector((s) => s.status.desktop === "gnome");
+  // Backlight sleep uses the idle monitor of GNOME or Cinnamon; other desktops don't run it.
+  const hasBacklightSleep = useStoreSelector(
+    (s) => s.status.desktop === "gnome" || s.status.desktop === "cinnamon",
+  );
   const settings = useStoreSelector((s) => s.settings);
   const dispatch = useDispatch();
   const { setTheme } = useTheme();
@@ -152,7 +154,7 @@ export default function Settings() {
 
           <div className="h-px bg-border/50" />
 
-          {onGnome && (
+          {hasBacklightSleep && (
           <>
           <SettingRow
             label="Backlight Sleep"

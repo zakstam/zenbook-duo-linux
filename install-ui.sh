@@ -310,6 +310,7 @@ elif command -v pacman >/dev/null 2>&1; then
 fi
 
 SUDO_KEEPALIVE_PID=""
+RUSTC_SHIM_DIR=""
 PRIVILEGE_MODE=""
 
 has_graphical_session() {
@@ -390,6 +391,24 @@ ensure_rust() {
   source "$HOME/.cargo/env"
 }
 
+# The Tauri CLI runs plain `rustc`. Ubuntu's versioned Rust packages only have
+# e.g. `rustc-1.91`, which their cargo finds by itself: offer that one under
+# the plain name, for this build only.
+ensure_rustc() {
+  if command -v rustc >/dev/null 2>&1; then
+    return 0
+  fi
+  local version versioned
+  version="$(cargo --version 2>/dev/null | sed -nE 's/^cargo ([0-9]+\.[0-9]+).*/\1/p')"
+  versioned="$(command -v "rustc-${version}" 2>/dev/null || true)"
+  [ -n "${version}" ] && [ -n "${versioned}" ] \
+    || die "cargo is installed but rustc is not. Install your distro's rustc package or Rust from https://rustup.rs, then try again."
+  RUSTC_SHIM_DIR="$(mktemp -d -t zenbook-duo-rustc.XXXXXX)"
+  ln -s "${versioned}" "${RUSTC_SHIM_DIR}/rustc"
+  export PATH="${RUSTC_SHIM_DIR}:${PATH}"
+  echo "Using ${versioned} as rustc for this build."
+}
+
 install_ui_direct() {
   local built_binary="$PWD/src-tauri/target/release/zenbook-duo-control"
   local desktop_src="$PWD/src-tauri/linux/zenbook-duo-control.desktop"
@@ -450,6 +469,9 @@ else
 fi
 
 cleanup() {
+  if [ -n "${RUSTC_SHIM_DIR}" ]; then
+    rm -rf "${RUSTC_SHIM_DIR}"
+  fi
   if [ -n "${SUDO_KEEPALIVE_PID}" ]; then
     kill "${SUDO_KEEPALIVE_PID}" >/dev/null 2>&1 || true
   fi
@@ -458,6 +480,7 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+ensure_rustc
 
 if [ "$TARGET_DIR" = "$SCRIPT_DIR" ] && [ "$FORCE_CLONE" = false ]; then
   :

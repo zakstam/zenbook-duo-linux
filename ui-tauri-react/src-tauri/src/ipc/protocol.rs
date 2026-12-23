@@ -168,6 +168,7 @@ pub enum SessionBackend {
     Kde,
     Hyprland,
     Niri,
+    Cinnamon,
     Unknown,
 }
 

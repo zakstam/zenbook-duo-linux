@@ -2,17 +2,20 @@
 //!
 //! Keyboard detached: both -> top only -> bottom only -> both off -> both.
 //! Keyboard attached (bottom screen covered): top on <-> top off.
-//! GNOME only: which panels are on is read from Mutter's logical monitors, and
-//! "off" uses Mutter's display power saving. With external screens on, power
-//! saving would blank them too, so "off" turns the panels off in the layout
-//! instead; the external screens are never changed.
+//! GNOME and Cinnamon only: which panels are on is read from the logical
+//! monitors, and "off" uses display power saving (Mutter's, or X's DPMS on
+//! Cinnamon). With external screens on, power saving would blank them too, so
+//! "off" turns the panels off in the layout instead; the external screens are
+//! never changed.
 
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::hardware::duo::{PRIMARY_INTERNAL_CONNECTOR, SECONDARY_INTERNAL_CONNECTOR};
 use crate::ipc::protocol::SessionBackend;
 use crate::models::DisplayLayout;
+use crate::runtime::compositor::{self, GDCTL_MUFFIN};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScreenTarget {
@@ -130,20 +133,82 @@ pub(crate) fn screen_layout(
     }
 }
 
-pub(crate) fn cycle_screens(
+/// Desktops where the lower-screen key cycles the screens.
+pub(crate) fn supports_screen_cycle(backend: SessionBackend) -> bool {
+    matches!(backend, SessionBackend::Gnome | SessionBackend::Cinnamon)
+}
+
+/// One key press. On Cinnamon the work goes on after this returns: X stalls
+/// while both panels change, so "both off" can take longer than the 3 seconds
+/// after which the daemon restarts an agent that has not answered.
+pub(crate) fn handle_screen_key(
     attached: bool,
     scale: f64,
     backend: SessionBackend,
 ) -> Result<(), String> {
-    if backend != SessionBackend::Gnome {
-        return Err("The lower-screen key cycle is only supported on GNOME".into());
+    if backend != SessionBackend::Cinnamon {
+        return cycle_screens(attached, scale, backend);
     }
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    let started = run_unless_busy(&BUSY, move || {
+        if let Err(err) = cycle_screens(attached, scale, backend) {
+            super::session_agent_log_warn(format!("screen cycle failed: {err}"));
+        }
+    });
+    if !started {
+        super::session_agent_log_info("screen key ignored: still changing the screens");
+    }
+    Ok(())
+}
+
+/// Runs `work` in a thread, unless the previous one is still running (false).
+fn run_unless_busy(busy: &'static AtomicBool, work: impl FnOnce() + Send + 'static) -> bool {
+    struct Done(&'static AtomicBool);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    if busy.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let done = Done(busy);
+    std::thread::spawn(move || {
+        let _done = done;
+        work();
+    });
+    true
+}
+
+fn cycle_screens(
+    attached: bool,
+    scale: f64,
+    backend: SessionBackend,
+) -> Result<(), String> {
+    if !supports_screen_cycle(backend) {
+        return Err("The lower-screen key cycle is only supported on GNOME and Cinnamon".into());
+    }
+    let on_cinnamon = backend == SessionBackend::Cinnamon;
     // The layout reader also lists disabled internal panels (so layouts can be
     // built for them); whether a panel is on comes from the logical monitors.
     let layout = crate::hardware::display_layout::get_display_layout()?;
-    let active = gnome_active_connectors()?;
+    let active = if on_cinnamon {
+        active_connectors(GDCTL_MUFFIN)?
+    } else {
+        gnome_active_connectors()?
+    };
     let is_on = |connector: &str| active.iter().any(|c| c == connector);
-    let powered_off = gnome_panels_powered_off().unwrap_or(false);
+    let powered_off = if on_cinnamon {
+        x11_panels_powered_off()
+    } else {
+        gnome_panels_powered_off()
+    }
+    .unwrap_or(false);
+    let set_powered = if on_cinnamon {
+        set_x11_panels_powered
+    } else {
+        set_gnome_panels_powered
+    };
     let externals = !super::external_screens::active_externals(&layout, &active).is_empty();
     let action = next_screen_cycle_action(
         attached,
@@ -155,7 +220,7 @@ pub(crate) fn cycle_screens(
     );
 
     if action.power_on {
-        set_gnome_panels_powered(true)?;
+        set_powered(true)?;
     }
     if let Some(target) = action.layout {
         let panels = screen_layout(&layout, target, scale)
@@ -167,7 +232,7 @@ pub(crate) fn cycle_screens(
     if action.power_off {
         // Let the compositor finish the layout change before blanking.
         std::thread::sleep(Duration::from_millis(500));
-        set_gnome_panels_powered(false)?;
+        set_powered(false)?;
     } else if let Some(osd) = cycle_osd(action, attached) {
         crate::runtime::osd::show_in_session(&osd);
     }
@@ -195,10 +260,15 @@ pub(crate) fn cycle_osd(action: ScreenCycleAction, attached: bool) -> Option<cra
 
 /// Connectors that are part of a logical monitor, i.e. turned on.
 pub(crate) fn gnome_active_connectors() -> Result<Vec<String>, String> {
-    let output = Command::new("gdctl")
+    active_connectors("gdctl")
+}
+
+/// The same, asked through `program` (gdctl, or the bundled one for Muffin).
+pub(super) fn active_connectors(program: &str) -> Result<Vec<String>, String> {
+    let output = Command::new(program)
         .arg("show")
         .output()
-        .map_err(|e| format!("Failed to run gdctl: {e}"))?;
+        .map_err(|e| format!("Failed to run {program}: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -280,6 +350,26 @@ fn set_gnome_panels_powered(on: bool) -> Result<(), String> {
     }
 }
 
+/// Asks X, not Muffin: any input wakes X's screens without Muffin noticing, so
+/// its PowerSaveMode can still say off (and then ignores being set to off).
+fn x11_panels_powered_off() -> Result<bool, String> {
+    let output = compositor::command_output("xset", &["q"])?;
+    parse_xset_monitor_off(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| "xset reports no display power state".into())
+}
+
+/// `xset q` prints "Monitor is On", "Off", "in Standby" or "in Suspend".
+fn parse_xset_monitor_off(output: &str) -> Option<bool> {
+    output
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Monitor is "))
+        .map(|state| state.trim() != "On")
+}
+
+fn set_x11_panels_powered(on: bool) -> Result<(), String> {
+    compositor::run_command("xset", &["dpms", "force", if on { "on" } else { "off" }])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -359,6 +449,35 @@ mod tests {
         assert_eq!(parse_power_save_mode("(<0>,)\n"), Some(0));
         assert_eq!(parse_power_save_mode("(<3>,)\n"), Some(3));
         assert_eq!(parse_power_save_mode(""), None);
+    }
+
+    #[test]
+    fn a_press_while_the_screens_still_change_is_ignored() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let (finish, wait) = std::sync::mpsc::channel::<()>();
+        assert!(run_unless_busy(&BUSY, move || {
+            let _ = wait.recv();
+        }));
+        assert!(!run_unless_busy(&BUSY, || {}));
+        finish.send(()).unwrap();
+        for _ in 0..200 {
+            if !BUSY.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(run_unless_busy(&BUSY, || {}));
+    }
+
+    #[test]
+    fn parses_the_monitor_state_from_xset() {
+        let output = |state: &str| {
+            format!("DPMS (Display Power Management Signaling):\n  DPMS is Enabled\n  Monitor is {state}\n")
+        };
+        assert_eq!(parse_xset_monitor_off(&output("On")), Some(false));
+        assert_eq!(parse_xset_monitor_off(&output("Off")), Some(true));
+        assert_eq!(parse_xset_monitor_off(&output("in Standby")), Some(true));
+        assert_eq!(parse_xset_monitor_off("  DPMS is Disabled\n"), None);
     }
 
     fn panel(connector: &str, primary: bool, y: i32) -> DisplayInfo {
