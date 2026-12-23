@@ -6,6 +6,14 @@
 DUO_COMMON_DNF_PACKAGES=(usbutils iio-sensor-proxy systemd upower pulseaudio-utils)
 DUO_COMMON_APT_PACKAGES=(usbutils iio-sensor-proxy systemd upower pulseaudio-utils)
 DUO_COMMON_PACMAN_PACKAGES=(usbutils iio-sensor-proxy systemd upower libpulse)
+# The runtime is built from the same crate as the Control app, so it needs
+# GTK and WebKit headers too, also with --skip-ui. install-ui.sh lists them
+# again because it can run on its own.
+DUO_BUILD_DNF_PACKAGES=(gcc gcc-c++ make pkgconf-pkg-config openssl-devel gtk3-devel webkit2gtk4.1-devel librsvg2-devel)
+DUO_BUILD_APT_PACKAGES=(build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev librsvg2-dev)
+DUO_BUILD_PACMAN_PACKAGES=(base-devel pkgconf openssl gtk3 webkit2gtk-4.1 librsvg)
+DUO_BUILD_MANUAL_DEPENDENCIES_HINT="to build: a C compiler, pkg-config and the development files of OpenSSL, GTK 3, WebKitGTK 4.1 and librsvg"
+
 DUO_COMMON_MANUAL_DEPENDENCIES_HINT="usbutils, iio-sensor-proxy, systemd, upower, pactl (pulseaudio-utils)"
 
 # Keep these defaults aligned with DuoSettings::default in the Rust runtime and
@@ -185,14 +193,15 @@ prompt_duo_defaults() {
 
 install_duo_dependencies() {
   if command -v dnf >/dev/null 2>&1; then
-    sudo dnf install -y "${DNF_PACKAGES[@]}"
+    sudo dnf install -y "${DNF_PACKAGES[@]}" "${DUO_BUILD_DNF_PACKAGES[@]}"
   elif command -v apt >/dev/null 2>&1; then
-    sudo apt install -y "${APT_PACKAGES[@]}"
+    sudo apt install -y "${APT_PACKAGES[@]}" "${DUO_BUILD_APT_PACKAGES[@]}"
   elif command -v pacman >/dev/null 2>&1; then
-    sudo pacman -S --needed --noconfirm "${PACMAN_PACKAGES[@]}"
+    sudo pacman -S --needed --noconfirm "${PACMAN_PACKAGES[@]}" "${DUO_BUILD_PACMAN_PACKAGES[@]}"
   else
     echo "Unsupported package manager. Please install dependencies manually:"
     echo "  ${MANUAL_DEPENDENCIES_HINT}"
+    echo "  ${DUO_BUILD_MANUAL_DEPENDENCIES_HINT}"
     exit 1
   fi
 }

@@ -122,6 +122,55 @@ assert_setup_packages kde kscreen kscreen kscreen kscreen/kscreen-doctor
 assert_setup_packages niri niri niri niri niri
 assert_setup_packages cinnamon 'python3-gobject xinput xset gnome-characters' 'python3-gi xinput x11-xserver-utils gnome-characters' 'python-gobject xorg-xinput xorg-xset gnome-characters' 'python3-gi, xinput, xset, gnome-characters (emoji key)'
 
+# The runtime is built during setup, before install-ui.sh adds its packages.
+fake_pm="${temp_root}/fake-pm"
+mkdir -p "${fake_pm}"
+printf '#!/bin/bash\nprintf "%%s\\n" "$*"\n' > "${fake_pm}/sudo"
+chmod +x "${fake_pm}/sudo"
+for pm_case in "dnf gtk3-devel webkit2gtk4.1-devel" "apt libgtk-3-dev libwebkit2gtk-4.1-dev" "pacman gtk3 webkit2gtk-4.1"; do
+  read -r pm gtk webkit <<<"${pm_case}"
+  rm -f "${fake_pm}/dnf" "${fake_pm}/apt" "${fake_pm}/pacman"
+  ln -s /bin/true "${fake_pm}/${pm}"
+  deps_output="$(PATH="${fake_pm}" /bin/bash --noprofile --norc -c '
+    set -euo pipefail
+    source "$1"
+    DNF_DESKTOP_PACKAGES=(x) APT_DESKTOP_PACKAGES=(x) PACMAN_DESKTOP_PACKAGES=(x)
+    build_duo_setup_package_lists
+    install_duo_dependencies
+  ' _ "${ROOT_DIR}/setup-common.sh")"
+  if [[ "${deps_output}" != "${pm} "* || " ${deps_output} " != *" ${gtk} "* || " ${deps_output} " != *" ${webkit} "* ]]; then
+    echo "FAIL: setup with ${pm} should install the packages the runtime build needs, got: ${deps_output}" >&2
+    exit 1
+  fi
+done
+
+rustc_fn="$(sed -n '/^ensure_rustc() {/,/^}/p' "${ROOT_DIR}/install-ui.sh")"
+fake_rust="${temp_root}/fake-rust"
+mkdir -p "${fake_rust}"
+printf '#!/bin/bash\necho "cargo 1.91.1 (abc 2025-10-10)"\n' > "${fake_rust}/cargo"
+printf '#!/bin/bash\necho "the versioned rustc"\n' > "${fake_rust}/rustc-1.91"
+chmod +x "${fake_rust}/cargo" "${fake_rust}/rustc-1.91"
+for tool in sed mktemp ln; do ln -s "$(command -v "${tool}")" "${fake_rust}/${tool}"; done
+run_ensure_rustc() {
+  PATH="${fake_rust}" TMPDIR="${temp_root}" /bin/bash --noprofile --norc -c '
+    set -euo pipefail
+    die() { echo "ERROR: $*" >&2; exit 1; }
+    RUSTC_SHIM_DIR=""
+    eval "$1"
+    ensure_rustc
+    rustc
+  ' _ "${rustc_fn}" 2>&1
+}
+if [[ "$(run_ensure_rustc)" != *"the versioned rustc" ]]; then
+  echo "FAIL: install-ui.sh should build with rustc-<version> when there is no plain rustc" >&2
+  exit 1
+fi
+rm "${fake_rust}/rustc-1.91"
+if rustc_output="$(run_ensure_rustc)" || [[ "${rustc_output}" != *"rustc is not"* ]]; then
+  echo "FAIL: install-ui.sh should say that rustc is missing" >&2
+  exit 1
+fi
+
 if ! grep -q 'gdctl-muffin" "${RUNTIME_INSTALL_DIR}/gdctl-muffin"' "${ROOT_DIR}/install-rust-runtime.sh"; then
   echo "FAIL: the bundled gdctl for Cinnamon should be installed with the runtime" >&2
   exit 1

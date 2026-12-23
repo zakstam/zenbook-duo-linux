@@ -12,9 +12,9 @@ Makes the Zenbook Duo's detachable keyboard and two screens work properly on Lin
 | Zenbook Duo 2025 (UX8406CA) | Supported |
 | Zenbook Duo 2026 (UX8407AA) | Supported after [extra kernel and firmware setup](#zenbook-duo-2026-ux8407aa-setup) |
 
-- **Desktops:** GNOME (Wayland), KDE Plasma (Wayland), niri and Hyprland. One install covers every one of these desktops on the machine; it follows whichever you log into.
+- **Desktops:** GNOME (Wayland), KDE Plasma (Wayland), niri, Hyprland and [Cinnamon (X11)](#cinnamon). One install covers every one of these desktops on the machine; it follows whichever you log into.
 - **Distros:** anything with `dnf` (Fedora), `apt` (Debian, Ubuntu) or `pacman` (Arch, CachyOS).
-- **Not supported:** X11 sessions, other compositors, and atomic distros such as Bazzite or Silverblue. Airplane mode is not handled.
+- **Not supported:** X11 sessions other than Cinnamon's, Cinnamon on Wayland, other compositors, and atomic distros such as Bazzite or Silverblue. Airplane mode is not handled.
 
 ## Install or update
 
@@ -24,18 +24,19 @@ You need `systemd`, the Rust toolchain (`cargo`, the runtime is built on your ma
 curl -fsSL https://raw.githubusercontent.com/zakstam/zenbook-duo-linux/main/install.sh | bash
 ```
 
-It asks for a default keyboard backlight level (0-3), a screen scale (1, 1.25, 1.33, 1.5, 1.67 or 2; default 1.67) and whether to turn on the USB media keys, then builds and installs everything, including the **Zenbook Duo Control** app. After the first install, log out and back in once. To update, run the same command again; pressing Enter at its questions keeps your current settings.
+It asks for a default keyboard backlight level (0-3), a screen scale (1, 1.25, 1.33, 1.5, 1.67 or 2; default 1.67, or 2 on Cinnamon) and whether to turn on the USB media keys, then builds and installs everything, including the **Zenbook Duo Control** app. After the first install, log out and back in once. To update, run the same command again; pressing Enter at its questions keeps your current settings.
 
 Options (add after `bash -s --`, e.g. `... | bash -s -- --skip-ui`):
 
 - `--skip-ui`: don't install the Control app.
 - `--no-usb-media-remap`: leave the USB media keys off by default.
 
-If it can't tell which desktop you're on, clone the repo and run the setup script for your desktop: `./setup-gnome.sh`, `./setup-kde.sh`, `./setup-niri.sh` or `./setup-hyprland.sh`.
+If it can't tell which desktop you're on, clone the repo and run the setup script for your desktop: `./setup-gnome.sh`, `./setup-kde.sh`, `./setup-niri.sh`, `./setup-hyprland.sh` or `./setup-cinnamon.sh`.
 
 ### What it changes on your system
 
-- Installs `usbutils`, `iio-sensor-proxy`, `upower`, `pactl` and your desktop's display tool (`gdctl`, `kscreen-doctor`, `niri msg` or `hyprctl`).
+- Installs `usbutils`, `iio-sensor-proxy`, `upower`, `pactl` and your desktop's display tool (`gdctl`, `kscreen-doctor`, `niri msg` or `hyprctl`; on Cinnamon `xinput`, `xset` and GNOME Characters).
+- Installs a compiler and the GTK/WebKit development packages, needed to build the runtime.
 - Adds a udev rule so your logged-in user can read the Duo keyboard (`/etc/udev/rules.d/90-zenbook-duo-keyboard.rules`).
 - Installs two system services (`zenbook-duo-rust-daemon`, `zenbook-duo-rust-lifecycle`) and one user service (`zenbook-duo-session-agent`).
 - Keeps your settings in `~/.config/zenbook-duo`.
@@ -44,15 +45,24 @@ If it can't tell which desktop you're on, clone the repo and run the setup scrip
 
 - Switches between one and two screens when the keyboard is attached or removed, over USB or Bluetooth.
 - Auto-rotates the screens while the keyboard is off. Laying the Duo flat with both screens up turns only the top screen around for the person opposite. Attaching the keyboard turns the screen upright again.
-- GNOME: external screens keep their place when the keyboard is attached or removed. The screen key (right of F12) cycles the Duo screens: both, top only, bottom only, off. The Control app's Displays page names the screens as GNOME Settings does and snaps a dragged screen to a place GNOME accepts.
+- GNOME and Cinnamon: the screen key (right of F12) cycles the Duo screens: both, top only, bottom only, off.
+- GNOME: external screens keep their place when the keyboard is attached or removed. The Control app's Displays page names the screens as GNOME Settings does and snaps a dragged screen to a place GNOME accepts.
 - GNOME 50, optional: the [Zenbook Duo GNOME Tools](https://github.com/Antonskt/zenbook-duo-gnome-tools) extension adds window snapping across the screens, F7 display controls, F8 window swap and the Shift+F7 main-display switch, and shows this project's pop-ups (Fn lock, backlight, mic volume, keyboard battery) on screen instead of as notifications. It is made and maintained by [Antonskt](https://github.com/Antonskt), not by this project; install it from its releases page.
 - Keeps brightness in sync between the screens and handles the keyboard backlight and brightness keys, including over Bluetooth. **Controls → Display Brightness** in the Control app sets each screen on its own, or both together.
-- Optionally turns the top row into media keys when docked (F1-F3 volume, F4 backlight, F5/F6 brightness, F11 emoji).
+- Optionally turns the top row into media keys when docked (F1-F3 volume, F4 backlight, F5/F6 brightness, F11 emoji, which needs GNOME Characters).
 - On the UX8406MA keyboard, **Fn+Esc** switches the top row between media keys and F1-F12, docked and detached; hold Fn for the other one. The setting is under **Controls → Function Keys** in the Control app, where each top-row key and the screen key can also run a command, send a key combination, become a key to bind in your desktop's shortcuts, or do nothing; the F-key itself stays. The ASUS key (F12) opens the Control app.
 - On the UX8406MA keyboard, the mic-mute key's light follows the microphone, however it is muted, and holding the mic key while pressing the volume keys changes the microphone volume.
-- Shows the detached keyboard's battery on the Control app's Status page and warns at 20% and 10%. On GNOME, **Settings → Backlight Sleep** turns the keyboard backlight off after a while without input.
+- Shows the detached keyboard's battery on the Control app's Status page and warns at 20% and 10%. On GNOME and Cinnamon, **Settings → Backlight Sleep** turns the keyboard backlight off after a while without input.
 - Lets you turn touch off per screen (e.g. pen-only on the bottom screen), remembered across reboots.
 - The **Zenbook Duo Control** app (app menu, or `zenbook-duo-control`) shows status and lets you change layout, scale, profiles, settings, and see logs.
+
+## Cinnamon
+
+Tested on a UX8406MA with Linux Mint and Cinnamon 6.8 on X11.
+
+- Cinnamon on X11 has one whole-number scale for all screens, so 1.25 and 1.33 become 1, and 1.5 and 1.67 become 2.
+- Turning both screens off with the screen key takes about three seconds; presses during that time are ignored. Any key, touch or pointer movement turns them back on.
+- External screens have not been tested; attaching or removing the keyboard may turn them off.
 
 ## Zenbook Duo 2026 (UX8407AA) setup
 

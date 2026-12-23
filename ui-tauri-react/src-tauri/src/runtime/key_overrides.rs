@@ -327,6 +327,7 @@ fn run_command(user: Option<&str>, command: &str) -> Result<(), String> {
         user,
         account.uid.as_raw(),
         &["sh", "-c", command],
+        None,
     );
     Ok(())
 }
