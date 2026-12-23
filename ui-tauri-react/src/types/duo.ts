@@ -28,7 +28,7 @@ export interface DuoStatus {
   desktop: Desktop | null;
 }
 
-export type Desktop = "gnome" | "kde" | "hyprland" | "niri" | "unknown";
+export type Desktop = "gnome" | "kde" | "hyprland" | "niri" | "cinnamon" | "unknown";
 
 export interface DisplayInfo {
   connector: string;

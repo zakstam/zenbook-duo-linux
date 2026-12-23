@@ -44,7 +44,7 @@ chmod +x "${fake_bin}/git"
 checkout_output="$(bash --noprofile --norc -c '
   set -euo pipefail
   export PATH="'"${fake_bin}"':/usr/bin:/bin"
-  source <(sed -n "1,139p" "'"${ROOT_DIR}"'/install.sh")
+  source <(sed -n "1,143p" "'"${ROOT_DIR}"'/install.sh")
   SCRIPT_DIR="'"${temp_root}"'/missing-checkout"
   ensure_repo_checkout
 ' 2>/dev/null)" || {
@@ -64,19 +64,21 @@ fi
 
 desktop_output="$(bash --noprofile --norc -c '
   set -euo pipefail
-  source <(sed -n "1,139p" "'"${ROOT_DIR}"'/install.sh")
+  source <(sed -n "1,143p" "'"${ROOT_DIR}"'/install.sh")
   XDG_CURRENT_DESKTOP=GNOME DESKTOP_SESSION= XDG_SESSION_DESKTOP= pick_desktop
   XDG_CURRENT_DESKTOP="KDE Plasma" DESKTOP_SESSION= XDG_SESSION_DESKTOP= pick_desktop
   XDG_CURRENT_DESKTOP= DESKTOP_SESSION= XDG_SESSION_DESKTOP=niri pick_desktop
   XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION= XDG_SESSION_DESKTOP= pick_desktop
   XDG_CURRENT_DESKTOP=Hyprland DESKTOP_SESSION=niri XDG_SESSION_DESKTOP=niri pick_desktop
+  XDG_CURRENT_DESKTOP=X-Cinnamon DESKTOP_SESSION=cinnamon XDG_SESSION_DESKTOP=cinnamon pick_desktop
+  XDG_CURRENT_DESKTOP= DESKTOP_SESSION=cinnamon XDG_SESSION_DESKTOP= pick_desktop
 ' 2>/dev/null)" || {
   echo "FAIL: pick_desktop should detect all supported desktops" >&2
   exit 1
 }
 
-if [[ "${desktop_output}" != $'gnome\nkde\nniri\nhyprland\nhyprland' ]]; then
-  echo "FAIL: pick_desktop should map GNOME, KDE, Niri, and Hyprland consistently, trusting XDG_CURRENT_DESKTOP over leftovers from an earlier login" >&2
+if [[ "${desktop_output}" != $'gnome\nkde\nniri\nhyprland\nhyprland\ncinnamon\ncinnamon' ]]; then
+  echo "FAIL: pick_desktop should map GNOME, KDE, Niri, Hyprland, and Cinnamon consistently, trusting XDG_CURRENT_DESKTOP over leftovers from an earlier login" >&2
   exit 1
 fi
 
@@ -118,6 +120,17 @@ assert_setup_packages() {
 assert_setup_packages gnome 'mutter dconf' 'mutter-common-bin dconf-cli' 'mutter dconf' 'mutter/gdctl, dconf'
 assert_setup_packages kde kscreen kscreen kscreen kscreen/kscreen-doctor
 assert_setup_packages niri niri niri niri niri
+assert_setup_packages cinnamon 'python3-gobject xinput xset gnome-characters' 'python3-gi xinput x11-xserver-utils gnome-characters' 'python-gobject xorg-xinput xorg-xset gnome-characters' 'python3-gi, xinput, xset, gnome-characters (emoji key)'
+
+if ! grep -q 'gdctl-muffin" "${RUNTIME_INSTALL_DIR}/gdctl-muffin"' "${ROOT_DIR}/install-rust-runtime.sh"; then
+  echo "FAIL: the bundled gdctl for Cinnamon should be installed with the runtime" >&2
+  exit 1
+fi
+
+if ! grep -q '"org.cinnamon.Muffin.DisplayConfig"' "${ROOT_DIR}/gdctl-muffin" || grep -q 'org.gnome.Mutter' "${ROOT_DIR}/gdctl-muffin"; then
+  echo "FAIL: gdctl-muffin should talk to Muffin, not Mutter" >&2
+  exit 1
+fi
 
 if ! grep -q 'WantedBy=default.target' "${ROOT_DIR}/install-rust-runtime.sh"; then
   echo "FAIL: user service should be enabled from default.target" >&2
@@ -427,7 +440,7 @@ if ! grep -q 'startOnBootMinimized: false,' "${ROOT_DIR}/ui-tauri-react/src/lib/
   exit 1
 fi
 
-for setup_script in setup-gnome.sh setup-kde.sh setup-niri.sh setup-hyprland.sh; do
+for setup_script in setup-gnome.sh setup-kde.sh setup-niri.sh setup-hyprland.sh setup-cinnamon.sh; do
   expected_name="${setup_script}"
   if ! grep -q "SETUP_SCRIPT_NAME=\"${expected_name}\"" "${ROOT_DIR}/${setup_script}"; then
     echo "FAIL: ${setup_script} should declare its setup script name for shared errors" >&2

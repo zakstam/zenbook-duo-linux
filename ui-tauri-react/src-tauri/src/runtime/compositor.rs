@@ -5,6 +5,16 @@ use serde_json::Value;
 use crate::features::display_layout::scale::ceil_logical_pixels;
 use crate::runtime::session;
 
+/// The bundled gdctl for Cinnamon: Mutter's gdctl talking to Muffin's bus name.
+/// install-rust-runtime.sh installs it next to the runtime binaries.
+#[cfg(not(test))]
+pub const GDCTL_MUFFIN: &str = "/usr/local/libexec/zenbook-duo/gdctl-muffin";
+#[cfg(test)]
+pub const GDCTL_MUFFIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../gdctl-muffin");
+
+pub const MUFFIN_DISPLAY_CONFIG: &str = "org.cinnamon.Muffin.DisplayConfig";
+pub const MUFFIN_DISPLAY_CONFIG_PATH: &str = "/org/cinnamon/Muffin/DisplayConfig";
+
 pub fn command_output<S: AsRef<str>>(program: &str, args: &[S]) -> Result<Output, String> {
     Command::new(program)
         .args(args.iter().map(|arg| arg.as_ref()))

@@ -212,6 +212,8 @@ sudo install -m 0755 \
 sudo install -m 0755 \
   "${TAURI_DIR}/target/release/zenbook-duo-usb-remap-helper" \
   "${RUNTIME_INSTALL_DIR}/zenbook-duo-usb-remap-helper"
+# Always installed: one install serves every desktop on the machine.
+sudo install -m 0755 "${SCRIPT_DIR}/gdctl-muffin" "${RUNTIME_INSTALL_DIR}/gdctl-muffin"
 
 echo "Installed Rust runtime versions:"
 for binary in \

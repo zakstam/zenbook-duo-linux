@@ -1,3 +1,4 @@
+use super::layout_cache::LAYOUT;
 use crate::hardware::duo::{PRIMARY_INTERNAL_CONNECTOR, SECONDARY_INTERNAL_CONNECTOR};
 use crate::ipc::protocol::SessionBackend;
 use crate::runtime::compositor;
@@ -45,10 +46,122 @@ pub(crate) fn apply_for_backend(backend: SessionBackend) -> Result<usize, String
     match backend {
         SessionBackend::Gnome => apply_gnome_touch_mappings(),
         SessionBackend::Hyprland => apply_hyprland_touch_mappings(),
+        SessionBackend::Cinnamon => apply_x11_touch_mappings(),
         // niri cannot map touch per device until upstream niri-wm/niri#1856 (or its
         // successor) lands; KDE keeps its own per-device mapping in System Settings.
         _ => Ok(0),
     }
+}
+
+/// By connector through xinput: Cinnamon's own `output` setting names a screen by
+/// vendor, product and serial, which are the same for both panels.
+fn apply_x11_touch_mappings() -> Result<usize, String> {
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return Ok(0);
+    }
+    let xinput = |args: &[&str]| -> Result<String, String> {
+        let output = compositor::command_output("xinput", args)?;
+        if !output.status.success() {
+            return Err(format!(
+                "xinput {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+
+    // xinput cannot map to a screen that is off.
+    let active = super::screen_cycle::active_connectors(compositor::GDCTL_MUFFIN)?;
+    let mut mapped = 0;
+    let mut first_error = None;
+    for (id, connector) in x11_duo_touch_devices(&xinput(&["list", "--short"])?) {
+        if !active.iter().any(|name| name == connector) {
+            continue;
+        }
+        match xinput(&["map-to-output", &id, connector]) {
+            Ok(_) => mapped += 1,
+            // One device can vanish between listing and mapping; do the others.
+            Err(err) => first_error = first_error.or(Some(err)),
+        }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(mapped),
+    }
+}
+
+/// The panels' touchscreens and pens in `xinput list --short`, as (id, screen).
+fn x11_duo_touch_devices(list: &str) -> Vec<(String, &'static str)> {
+    list.lines()
+        .filter_map(|line| {
+            let (name, rest) = line.split_once("id=")?;
+            if name.contains("Touchpad") || !rest.contains("pointer") {
+                return None;
+            }
+            // "ELAN9008:00 04F3:425B Stylus stylus": the product follows the vendor.
+            let product = name
+                .split_once("04F3:")
+                .and_then(|(_, tail)| tail.split_whitespace().next())?
+                .to_ascii_lowercase();
+            let connector = connector_for_touch_device(name, &product)?;
+            Some((rest.split_whitespace().next()?.to_string(), connector))
+        })
+        .collect()
+}
+
+/// Calls `on_change` after every Muffin layout change, whoever made it, and
+/// after Muffin restarts. Meanwhile the layout is remembered between changes.
+/// Returns when the bus connection closes.
+pub(crate) async fn watch_muffin_layout_changes(
+    on_change: impl Fn() + Clone + Send + 'static,
+) -> Result<(), String> {
+    use futures_util::StreamExt;
+
+    let connection = zbus::Connection::session()
+        .await
+        .map_err(|e| format!("session bus: {e}"))?;
+    let proxy = zbus::Proxy::new(
+        &connection,
+        compositor::MUFFIN_DISPLAY_CONFIG,
+        compositor::MUFFIN_DISPLAY_CONFIG_PATH,
+        compositor::MUFFIN_DISPLAY_CONFIG,
+    )
+    .await
+    .map_err(|e| format!("Muffin DisplayConfig: {e}"))?;
+    let mut changes = proxy
+        .receive_signal("MonitorsChanged")
+        .await
+        .map_err(|e| format!("MonitorsChanged: {e}"))?;
+    let mut owners = proxy
+        .receive_owner_changed()
+        .await
+        .map_err(|e| format!("Muffin DisplayConfig owner: {e}"))?;
+    let _watched = LAYOUT.watch();
+
+    loop {
+        tokio::select! {
+            change = changes.next() => if change.is_none() {
+                break;
+            },
+            Some(owner) = owners.next() => {
+                LAYOUT.forget();
+                if owner.is_none() {
+                    continue; // It stopped; wait for the new one.
+                }
+            }
+        }
+        LAYOUT.forget();
+        // One change can signal more than once; map after the last of them.
+        while let Ok(Some(_)) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), changes.next()).await
+        {
+            LAYOUT.forget();
+        }
+        let on_change = on_change.clone();
+        let _ = tokio::task::spawn_blocking(move || on_change()).await;
+    }
+    Ok(())
 }
 
 fn apply_hyprland_touch_mappings() -> Result<usize, String> {
@@ -513,6 +626,25 @@ N: Name="ELAN9008:00 04F3:425B Stylus"
 I: Bus=0003 Vendor=0b05 Product=1b2c Version=0110
 N: Name="ASUSTeK Computer Inc. ASUS Zenbook Duo Keyboard"
 "#;
+
+    #[test]
+    fn x11_maps_touch_and_pens_but_not_touchpads() {
+        // `xinput list --short` on a UX8406MA with Mint 27, shortened.
+        let list = "\
+⎡ Virtual core pointer                    \tid=2\t[master pointer  (3)]
+⎜   ↳ ELAN9008:00 04F3:425B                   \tid=10\t[slave  pointer  (2)]
+⎜   ↳ ELAN9008:00 04F3:425B Stylus stylus     \tid=11\t[slave  pointer  (2)]
+⎜   ↳ ELAN9008:00 04F3:425B Touchpad          \tid=12\t[slave  pointer  (2)]
+⎜   ↳ ELAN9009:00 04F3:425A                   \tid=13\t[slave  pointer  (2)]
+⎜   ↳ ELAN9009:00 04F3:425A Stylus eraser     \tid=24\t[slave  pointer  (2)]
+⎣ Virtual core keyboard                   \tid=3\t[master keyboard (2)]
+    ↳ ASUS Zenbook Duo Keyboard               \tid=9\t[slave  keyboard (3)]
+";
+        let devices = x11_duo_touch_devices(list);
+        let expected = [("10", "eDP-1"), ("11", "eDP-1"), ("13", "eDP-2"), ("24", "eDP-2")]
+            .map(|(id, connector)| (id.to_string(), connector));
+        assert_eq!(devices, expected);
+    }
 
     #[test]
     fn hyprland_maps_each_panel_touch_and_stylus_to_its_own_screen() {

@@ -34,8 +34,11 @@ function topRow(desktop: Desktop | null, hardwareFnLock: boolean): { key: string
     {
       key: "Screen",
       label: "Screen key",
-      // The screen cycle is GNOME's; elsewhere the key does nothing unless set here.
-      detail: desktop === "gnome" ? "Right of F12: cycles the screens" : "Right of F12: does nothing unless set here",
+      // Elsewhere there is no screen cycle: the key does nothing unless set here.
+      detail:
+        desktop === "gnome" || desktop === "cinnamon"
+          ? "Right of F12: cycles the screens"
+          : "Right of F12: does nothing unless set here",
     },
   ];
 }

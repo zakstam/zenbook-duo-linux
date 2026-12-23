@@ -16,6 +16,7 @@ const DESKTOP_ENV_VARS: [&str; 3] = [
 const GNOME_READINESS_ARGS: &[&str] = &["show"];
 const KDE_READINESS_ARGS: &[&str] = &["-j"];
 const NIRI_READINESS_ARGS: &[&str] = &["msg", "--json", "outputs"];
+const CINNAMON_READINESS_ARGS: &[&str] = &["show"];
 const HYPRLAND_READINESS_ARGS: &[&str] = &["monitors", "-j"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,11 +34,12 @@ pub struct BackendProbe {
     pub requires_gui_session: bool,
 }
 
-pub const SUPPORTED_BACKENDS: [SessionBackend; 4] = [
+pub const SUPPORTED_BACKENDS: [SessionBackend; 5] = [
     SessionBackend::Hyprland,
     SessionBackend::Niri,
     SessionBackend::Gnome,
     SessionBackend::Kde,
+    SessionBackend::Cinnamon,
 ];
 
 pub fn detect_backend_from_env() -> SessionBackend {
@@ -53,6 +55,8 @@ pub fn detect_backend_from_hint(current: &str, has_niri_socket: bool) -> Session
     } else if contains_desktop_token(&current, "plasma") || contains_desktop_token(&current, "kde")
     {
         SessionBackend::Kde
+    } else if contains_desktop_token(&current, "cinnamon") {
+        SessionBackend::Cinnamon
     } else if contains_desktop_token(&current, "niri") || has_niri_socket {
         SessionBackend::Niri
     } else {
@@ -131,6 +135,13 @@ pub fn backend_probe(backend: &SessionBackend) -> Option<BackendProbe> {
             readiness_runner: BackendCommandRunner::Compositor,
             requires_gui_session: true,
         }),
+        SessionBackend::Cinnamon => Some(BackendProbe {
+            backend: SessionBackend::Cinnamon,
+            readiness_program: crate::runtime::compositor::GDCTL_MUFFIN,
+            readiness_args: CINNAMON_READINESS_ARGS,
+            readiness_runner: BackendCommandRunner::Compositor,
+            requires_gui_session: true,
+        }),
         SessionBackend::Unknown => None,
     }
 }
@@ -199,6 +210,10 @@ pub struct LiveSession {
     pub wayland_display: Option<String>,
     pub niri_socket: Option<PathBuf>,
     pub hyprland_signature: Option<String>,
+    /// DISPLAY and XAUTHORITY of an X11 session; None on Wayland. The agent can
+    /// start before the desktop exports them, so they are adopted like the rest.
+    pub x11_display: Option<String>,
+    pub xauthority: Option<String>,
 }
 
 impl LiveSession {
@@ -206,6 +221,9 @@ impl LiveSession {
         let mut text = self.desktop_name.clone();
         if let Some(display) = &self.wayland_display {
             text.push_str(&format!(" on {display}"));
+        }
+        if let Some(display) = &self.x11_display {
+            text.push_str(&format!(" on X11 {display}"));
         }
         if let Some(signature) = &self.hyprland_signature {
             text.push_str(&format!(" (instance {signature})"));
@@ -225,6 +243,13 @@ impl LiveSession {
         if let Some(display) = &self.wayland_display {
             env::set_var("WAYLAND_DISPLAY", display);
         }
+        if let Some(display) = &self.x11_display {
+            env::set_var("DISPLAY", display);
+            env::remove_var("WAYLAND_DISPLAY");
+        }
+        if let Some(xauthority) = &self.xauthority {
+            env::set_var("XAUTHORITY", xauthority);
+        }
         match &self.niri_socket {
             Some(socket) => env::set_var("NIRI_SOCKET", socket),
             None => env::remove_var("NIRI_SOCKET"),
@@ -239,10 +264,19 @@ impl LiveSession {
 /// Find the desktop session running now for this user. Hyprland and niri are
 /// found from their live IPC sockets in the runtime dir, so no desktop has to
 /// export its environment first; GNOME and KDE are taken from the user
-/// manager's current environment when its Wayland socket is live.
+/// manager's current environment when its Wayland socket is live, and Cinnamon
+/// when Muffin is on the session bus.
 pub fn discover_live_session(
     runtime_dir: &Path,
     manager_env: &HashMap<String, String>,
+) -> Option<LiveSession> {
+    discover_live_session_with(runtime_dir, manager_env, muffin_is_running)
+}
+
+fn discover_live_session_with(
+    runtime_dir: &Path,
+    manager_env: &HashMap<String, String>,
+    muffin_is_running: impl Fn() -> bool,
 ) -> Option<LiveSession> {
     let hint = desktop_hint_from_map(manager_env);
     let hinted = detect_backend_from_hint(&hint, false);
@@ -262,27 +296,33 @@ pub fn discover_live_session(
         return Some(session);
     }
 
-    if matches!(hinted, SessionBackend::Gnome | SessionBackend::Kde) {
-        let wayland_display = manager_env
-            .get("WAYLAND_DISPLAY")
-            .filter(|value| !value.is_empty())
-            .cloned();
+    if matches!(
+        hinted,
+        SessionBackend::Gnome | SessionBackend::Kde | SessionBackend::Cinnamon
+    ) {
+        let non_empty = |name: &str| manager_env.get(name).filter(|v| !v.is_empty()).cloned();
+        let wayland_display = non_empty("WAYLAND_DISPLAY");
+        let x11_display = match wayland_display {
+            Some(_) => None,
+            None => non_empty("DISPLAY"),
+        };
         let live = match &wayland_display {
             Some(display) => socket_answers(&wayland_socket_path(runtime_dir, display)),
-            None => manager_env.get("DISPLAY").is_some_and(|v| !v.is_empty()),
+            None => x11_display.is_some(),
         };
+        // The environment outlives an X11 session; Muffin's bus name does not.
+        let live = live && (hinted != SessionBackend::Cinnamon || muffin_is_running());
         if live {
-            let desktop_name = manager_env
-                .get("XDG_CURRENT_DESKTOP")
-                .filter(|value| !value.is_empty())
-                .cloned()
-                .unwrap_or(hint);
+            let desktop_name = non_empty("XDG_CURRENT_DESKTOP").unwrap_or(hint);
+            let xauthority = x11_display.as_ref().and_then(|_| non_empty("XAUTHORITY"));
             return Some(LiveSession {
                 backend: hinted,
                 desktop_name,
                 wayland_display,
                 niri_socket: None,
                 hyprland_signature: None,
+                x11_display,
+                xauthority,
             });
         }
     }
@@ -299,11 +339,25 @@ pub fn session_is_live(session: &LiveSession, runtime_dir: &Path) -> bool {
     if let Some(socket) = &session.niri_socket {
         return socket_answers(socket);
     }
+    if session.backend == SessionBackend::Cinnamon {
+        return muffin_is_running();
+    }
     match &session.wayland_display {
         Some(display) => socket_answers(&wayland_socket_path(runtime_dir, display)),
         // An X11-only session leaves nothing to probe; assume it is live.
         None => true,
     }
+}
+
+/// Whether Muffin owns its display bus name. Blocks; keep it off async workers.
+fn muffin_is_running() -> bool {
+    let has_owner = || -> zbus::Result<bool> {
+        let connection = zbus::blocking::Connection::session()?;
+        let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
+        let name = zbus::names::BusName::try_from(crate::runtime::compositor::MUFFIN_DISPLAY_CONFIG)?;
+        Ok(bus.name_has_owner(name)?)
+    };
+    has_owner().unwrap_or(false)
 }
 
 /// The user manager's environment as it is now (desktops update it at login),
@@ -374,6 +428,8 @@ fn live_hyprland_sessions(runtime_dir: &Path) -> Vec<(SystemTime, LiveSession)> 
                     wayland_display: Some(wayland_display),
                     niri_socket: None,
                     hyprland_signature: Some(signature),
+                    x11_display: None,
+                    xauthority: None,
                 },
             ))
         })
@@ -403,6 +459,8 @@ fn live_niri_sessions(runtime_dir: &Path) -> Vec<(SystemTime, LiveSession)> {
                     wayland_display: Some(wayland_display.to_string()),
                     niri_socket: Some(socket),
                     hyprland_signature: None,
+                    x11_display: None,
+                    xauthority: None,
                 },
             ))
         })
@@ -491,6 +549,7 @@ mod tests {
                 SessionBackend::Hyprland,
                 SessionBackend::Niri,
                 SessionBackend::Gnome,
+                SessionBackend::Cinnamon,
             ]
         );
     }
@@ -654,6 +713,36 @@ mod tests {
         drop(listener);
         assert!(!session_is_live(&session, &runtime_dir));
         assert_eq!(discover_live_session(&runtime_dir, &manager), None);
+        let _ = std::fs::remove_dir_all(&runtime_dir);
+    }
+
+    #[test]
+    fn detects_cinnamon_from_desktop_hint() {
+        for hint in ["X-Cinnamon", "cinnamon", "cinnamon2d"] {
+            assert_eq!(detect_backend_from_hint(hint, false), SessionBackend::Cinnamon);
+        }
+    }
+
+    #[test]
+    fn cinnamon_on_x11_is_live_only_while_muffin_is_on_the_bus() {
+        let runtime_dir = temp_runtime_dir("live-cinnamon");
+        let manager = env_map(&[
+            ("XDG_CURRENT_DESKTOP", "X-Cinnamon"),
+            ("DISPLAY", ":0"),
+            ("XAUTHORITY", "/run/xauth"),
+        ]);
+
+        let session = discover_live_session_with(&runtime_dir, &manager, || true).expect("cinnamon");
+        assert_eq!(session.backend, SessionBackend::Cinnamon);
+        assert_eq!(session.wayland_display, None);
+        assert_eq!(session.x11_display.as_deref(), Some(":0"));
+        assert_eq!(session.xauthority.as_deref(), Some("/run/xauth"));
+
+        // Logged out: the user manager still has the old environment.
+        assert_eq!(discover_live_session_with(&runtime_dir, &manager, || false), None);
+        // Not exported yet: wait, or xinput would have no display.
+        let starting = env_map(&[("XDG_CURRENT_DESKTOP", "X-Cinnamon")]);
+        assert_eq!(discover_live_session_with(&runtime_dir, &starting, || true), None);
         let _ = std::fs::remove_dir_all(&runtime_dir);
     }
 

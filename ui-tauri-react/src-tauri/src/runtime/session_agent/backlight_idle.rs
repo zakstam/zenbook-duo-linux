@@ -1,39 +1,86 @@
-//! Keyboard backlight sleep: asks GNOME's idle monitor (Mutter) to report when
+//! Keyboard backlight sleep: asks the idle monitor of GNOME (Mutter) or
+//! Cinnamon (Muffin, the same interface under another name) to report when
 //! there has been no input (keys, touchpad, mouse, touch) for the configured
 //! time, and when input comes again, and tells the daemon, which turns the
 //! keyboard backlight off and back on. Independently of that setting, the
-//! backlight also goes off while GNOME has blanked the screens (power saving)
+//! backlight also goes off while the desktop has blanked the screens (power saving)
 //! and comes back with them.
 
 use std::time::Duration;
 
 use futures_util::StreamExt;
 
-use crate::ipc::protocol::DaemonRequest;
+use crate::ipc::protocol::{DaemonRequest, SessionBackend};
+use crate::runtime::compositor;
 
 /// How often a changed sleep time is picked up while waiting.
 const SETTINGS_CHECK: Duration = Duration::from_secs(10);
+
+/// Where the compositor's idle monitor and display power saving are on the
+/// session bus. Each interface has the same name as its bus name.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CompositorBus {
+    idle_monitor: &'static str,
+    idle_monitor_path: &'static str,
+    display_config: &'static str,
+    display_config_path: &'static str,
+}
+
+impl CompositorBus {
+    /// None on desktops without these interfaces.
+    pub(crate) fn for_backend(backend: SessionBackend) -> Option<Self> {
+        match backend {
+            SessionBackend::Gnome => Some(Self {
+                idle_monitor: "org.gnome.Mutter.IdleMonitor",
+                idle_monitor_path: "/org/gnome/Mutter/IdleMonitor/Core",
+                display_config: "org.gnome.Mutter.DisplayConfig",
+                display_config_path: "/org/gnome/Mutter/DisplayConfig",
+            }),
+            SessionBackend::Cinnamon => Some(Self {
+                idle_monitor: "org.cinnamon.Muffin.IdleMonitor",
+                idle_monitor_path: "/org/cinnamon/Muffin/IdleMonitor/Core",
+                display_config: compositor::MUFFIN_DISPLAY_CONFIG,
+                display_config_path: compositor::MUFFIN_DISPLAY_CONFIG_PATH,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Why waiting for a watch ended.
+#[derive(Debug, PartialEq, Eq)]
+enum WatchEnd {
+    Fired,
+    SettingChanged,
+    /// The compositor restarted (Cinnamon can, within an X11 session) and
+    /// forgot its watches.
+    Restarted,
+}
 
 fn idle_secs() -> u32 {
     crate::commands::settings::load_settings_local().keyboard_backlight_idle_secs
 }
 
-pub(crate) async fn watch() -> Result<(), String> {
+pub(crate) async fn watch(bus: CompositorBus) -> Result<(), String> {
     let connection = zbus::Connection::session()
         .await
         .map_err(|e| format!("session bus: {e}"))?;
     let monitor = zbus::Proxy::new(
         &connection,
-        "org.gnome.Mutter.IdleMonitor",
-        "/org/gnome/Mutter/IdleMonitor/Core",
-        "org.gnome.Mutter.IdleMonitor",
+        bus.idle_monitor,
+        bus.idle_monitor_path,
+        bus.idle_monitor,
     )
     .await
-    .map_err(|e| format!("Mutter IdleMonitor: {e}"))?;
+    .map_err(|e| format!("{}: {e}", bus.idle_monitor))?;
     let mut fired = monitor
         .receive_signal("WatchFired")
         .await
         .map_err(|e| format!("WatchFired: {e}"))?;
+    let mut owners = monitor
+        .receive_owner_changed()
+        .await
+        .map_err(|e| format!("IdleMonitor owner: {e}"))?;
 
     loop {
         let secs = idle_secs();
@@ -45,66 +92,70 @@ pub(crate) async fn watch() -> Result<(), String> {
             .call("AddIdleWatch", &(u64::from(secs) * 1000))
             .await
             .map_err(|e| format!("AddIdleWatch: {e}"))?;
-        let became_idle = wait_for_watch(&mut fired, idle_watch, Some(secs)).await;
+        let end = wait_for_watch(&mut fired, &mut owners, idle_watch, Some(secs)).await;
         let _: Result<(), _> = monitor.call("RemoveWatch", &idle_watch).await;
-        if !became_idle {
-            continue; // The sleep time changed: watch again with the new one.
+        if end != WatchEnd::Fired {
+            continue; // Watch again, with the new sleep time or compositor.
         }
 
-        // A user-active watch fires once, on the next input.
+        // A user-active watch fires once, on the next input. If the compositor
+        // restarts first, the backlight comes back and the wait starts over.
         let active_watch: u32 = monitor
             .call("AddUserActiveWatch", &())
             .await
             .map_err(|e| format!("AddUserActiveWatch: {e}"))?;
         report(true).await;
-        wait_for_watch(&mut fired, active_watch, None).await;
+        wait_for_watch(&mut fired, &mut owners, active_watch, None).await;
         report(false).await;
     }
 }
 
-/// Waits until the watch fires (true). With `secs`, gives up (false) when the
+/// Waits until the watch fires or is lost. With `secs`, also gives up when the
 /// sleep time setting no longer matches.
 async fn wait_for_watch(
     fired: &mut zbus::proxy::SignalStream<'_>,
+    owners: &mut zbus::proxy::OwnerChangedStream<'_>,
     watch: u32,
     secs: Option<u32>,
-) -> bool {
+) -> WatchEnd {
     loop {
         tokio::select! {
             message = fired.next() => {
                 let Some(message) = message else {
-                    // GNOME Shell went away; the session ends with it.
-                    std::future::pending::<()>().await;
-                    return false;
+                    // The session bus went away; the session ends with it.
+                    return std::future::pending().await;
                 };
                 if message.body().deserialize::<u32>().ok() == Some(watch) {
-                    return true;
+                    return WatchEnd::Fired;
                 }
             }
+            // None: it stopped; wait for the new one.
+            Some(Some(_)) = owners.next() => return WatchEnd::Restarted,
             _ = tokio::time::sleep(SETTINGS_CHECK), if secs.is_some() => {
                 if Some(idle_secs()) != secs {
-                    return false;
+                    return WatchEnd::SettingChanged;
                 }
             }
         }
     }
 }
 
-/// Follows Mutter's display power saving: screens blanked (any mode but 0,
+/// Follows the compositor's display power saving: screens blanked (any mode but 0,
 /// e.g. after the screen-blank delay) turn the keyboard backlight off too.
-/// Not when the screen key turned them off: the keyboard is in use then.
-pub(crate) async fn watch_screen_power() -> Result<(), String> {
+/// Not when the screen key turned them off: the keyboard is in use then. (On
+/// Cinnamon the key uses X directly, so this never sees it.)
+pub(crate) async fn watch_screen_power(bus: CompositorBus) -> Result<(), String> {
     let connection = zbus::Connection::session()
         .await
         .map_err(|e| format!("session bus: {e}"))?;
     let display_config = zbus::Proxy::new(
         &connection,
-        "org.gnome.Mutter.DisplayConfig",
-        "/org/gnome/Mutter/DisplayConfig",
-        "org.gnome.Mutter.DisplayConfig",
+        bus.display_config,
+        bus.display_config_path,
+        bus.display_config,
     )
     .await
-    .map_err(|e| format!("Mutter DisplayConfig: {e}"))?;
+    .map_err(|e| format!("{}: {e}", bus.display_config))?;
     let mut changes = display_config
         .receive_property_changed::<i32>("PowerSaveMode")
         .await;

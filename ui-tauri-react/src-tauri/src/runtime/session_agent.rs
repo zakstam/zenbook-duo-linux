@@ -8,6 +8,7 @@ use std::time::Duration;
 pub(crate) mod backlight_idle;
 pub(crate) mod brightness_sync;
 pub(crate) mod external_screens;
+mod layout_cache;
 mod lying_flat;
 pub(crate) mod mic_mute;
 pub(crate) mod rotation;
@@ -72,7 +73,10 @@ fn exit_when_session_ends(live: session::LiveSession) {
         let mut misses = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            if session::session_is_live(&live, &runtime_dir) {
+            let (probed, dir) = (live.clone(), runtime_dir.clone());
+            let is_live =
+                tokio::task::spawn_blocking(move || session::session_is_live(&probed, &dir)).await;
+            if is_live.unwrap_or(true) {
                 misses = 0;
                 continue;
             }
@@ -112,6 +116,7 @@ pub async fn run(live: session::LiveSession) -> Result<(), String> {
     register_with_daemon(backend).await?;
     apply_touch_mapping_best_effort("session startup", backend);
     reapply_touch_mapping_after_hyprland_reloads(&live);
+    remap_touch_after_muffin_layout_changes(backend);
     session_watchers::start_all();
 
     loop {
@@ -170,13 +175,21 @@ async fn register_with_daemon(backend: SessionBackend) -> Result<(), String> {
 }
 
 pub(crate) fn dispatch_session_command(payload: SessionCommand) -> SessionResponse {
+    if let SessionCommand::GetDisplayLayout = payload {
+        return match layout_cache::LAYOUT.get(crate::hardware::display_layout::get_display_layout) {
+            Ok(layout) => SessionResponse::DisplayLayout { layout },
+            Err(message) => SessionResponse::Error { message },
+        };
+    }
+    let response = run_session_command(payload);
+    // The command may have changed the screens; do not wait for the signal.
+    layout_cache::LAYOUT.forget();
+    response
+}
+
+fn run_session_command(payload: SessionCommand) -> SessionResponse {
     match payload {
-        SessionCommand::GetDisplayLayout => {
-            match crate::hardware::display_layout::get_display_layout() {
-                Ok(layout) => SessionResponse::DisplayLayout { layout },
-                Err(message) => SessionResponse::Error { message },
-            }
-        }
+        SessionCommand::GetDisplayLayout => unreachable!("answered by dispatch_session_command"),
         SessionCommand::SetDockMode {
             attached,
             scale,
@@ -231,7 +244,7 @@ pub(crate) fn dispatch_session_command(payload: SessionCommand) -> SessionRespon
             Err(message) => SessionResponse::Error { message },
         },
         SessionCommand::CycleScreens { attached, scale } => {
-            match screen_cycle::cycle_screens(attached, scale, session::detect_backend_from_env()) {
+            match screen_cycle::handle_screen_key(attached, scale, session::detect_backend_from_env()) {
                 Ok(()) => SessionResponse::Ack,
                 Err(message) => SessionResponse::Error { message },
             }
@@ -288,6 +301,24 @@ fn reapply_touch_mapping_after_hyprland_reloads(live: &session::LiveSession) {
         });
         if let Err(err) = result {
             session_agent_log_warn(format!("stopped watching Hyprland config reloads: {err}"));
+        }
+    });
+}
+
+/// Muffin sets its own touch mapping after every layout change, and puts the
+/// bottom panel's touch on the top screen, so map touch again each time.
+/// Watching the signal also covers rotation and Cinnamon's display settings.
+fn remap_touch_after_muffin_layout_changes(backend: SessionBackend) {
+    if backend != SessionBackend::Cinnamon {
+        return;
+    }
+    tokio::spawn(async {
+        let result = touch_mapping::watch_muffin_layout_changes(|| {
+            apply_touch_mapping_best_effort("layout change", SessionBackend::Cinnamon)
+        })
+        .await;
+        if let Err(err) = result {
+            session_agent_log_warn(format!("stopped watching Muffin layout changes: {err}"));
         }
     });
 }
@@ -500,7 +531,12 @@ fn apply_dock_layout_unrotated(
             "No saved or current display layout available for dock replay; using degraded mode-less dock fallback"
         );
         match detect_ready_backend() {
-            SessionBackend::Gnome => apply_gnome_dock_mode(attached, scale),
+            SessionBackend::Gnome => apply_gdctl_dock_mode("gdctl", attached, scale),
+            SessionBackend::Cinnamon => apply_gdctl_dock_mode(
+                compositor::GDCTL_MUFFIN,
+                attached,
+                crate::hardware::display_layout::cinnamon::whole_scale(scale),
+            ),
             SessionBackend::Kde => apply_kde_dock_mode(attached),
             SessionBackend::Hyprland => Err("Hyprland dock fallback requires a monitor layout".into()),
             SessionBackend::Niri => apply_niri_dock_mode(attached),
@@ -635,8 +671,8 @@ fn gnome_dock_mode_args(attached: bool, scale: f64) -> Vec<String> {
     }
 }
 
-fn apply_gnome_dock_mode(attached: bool, scale: f64) -> Result<(), String> {
-    run_command("gdctl", &gnome_dock_mode_args(attached, scale))
+fn apply_gdctl_dock_mode(program: &str, attached: bool, scale: f64) -> Result<(), String> {
+    run_command(program, &gnome_dock_mode_args(attached, scale))
 }
 
 fn kde_dock_mode_args(attached: bool, primary_logical_height: i64) -> Vec<String> {

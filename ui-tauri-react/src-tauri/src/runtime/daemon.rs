@@ -244,11 +244,11 @@ match payload {
                 guard.session_agent.backend,
             )
         };
-        // The screen cycle is GNOME's; elsewhere the key does nothing unless
-        // it is set to something in Function Keys.
-        if backend != Some(SessionBackend::Gnome) {
+        // Only some desktops have the screen cycle; elsewhere the key does
+        // nothing unless it is set to something in Function Keys.
+        if !backend.is_some_and(crate::runtime::session_agent::screen_cycle::supports_screen_cycle) {
             let _ = logger::append_line(format!(
-                "rust-daemon: screen key ignored, the screen cycle is GNOME-only (desktop {backend:?})"
+                "rust-daemon: screen key ignored, no screen cycle on this desktop ({backend:?})"
             ));
             return DaemonResponse::Ack;
         }
@@ -1198,7 +1198,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn screen_key_does_nothing_off_gnome() {
+    async fn screen_key_does_nothing_without_a_screen_cycle() {
         let state = Arc::new(RwLock::new(RuntimeState::default()));
         {
             let mut guard = state.write().await;
@@ -1209,6 +1209,21 @@ mod tests {
         assert!(matches!(
             dispatch_request(DaemonRequest::CycleScreens, state).await,
             DaemonResponse::Ack
+        ));
+    }
+
+    #[tokio::test]
+    async fn screen_key_is_forwarded_on_cinnamon() {
+        let state = Arc::new(RwLock::new(RuntimeState::default()));
+        {
+            let mut guard = state.write().await;
+            guard.session_agent.connected = true;
+            guard.session_agent.backend = Some(SessionBackend::Cinnamon);
+        }
+        // No session socket: the failure shows that it was forwarded.
+        assert!(matches!(
+            dispatch_request(DaemonRequest::CycleScreens, state).await,
+            DaemonResponse::Error { .. }
         ));
     }
 
