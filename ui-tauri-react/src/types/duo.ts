@@ -91,6 +91,8 @@ export interface DuoSettings {
   dockNotifications: boolean;
   /** Light the mic-mute LED while the microphone is on instead of muted. */
   invertMicLed: boolean;
+  /** Hide the tray icon; closing the window then quits the app. */
+  hideTrayIcon: boolean;
 }
 
 /** A top-row key's replacement for its ASUS function; the plain F-key (Fn) never changes. */

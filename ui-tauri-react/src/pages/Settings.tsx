@@ -49,7 +49,11 @@ export default function Settings() {
   const [autosavingSwitch, setAutosavingSwitch] = useState<
     Partial<
       Record<
-        "startOnBootMinimized" | "invertSensorRotation" | "dockNotifications" | "invertMicLed",
+        | "startOnBootMinimized"
+        | "invertSensorRotation"
+        | "dockNotifications"
+        | "invertMicLed"
+        | "hideTrayIcon",
         boolean
       >
     >
@@ -96,7 +100,8 @@ export default function Settings() {
       | "startOnBootMinimized"
       | "invertSensorRotation"
       | "dockNotifications"
-      | "invertMicLed",
+      | "invertMicLed"
+      | "hideTrayIcon",
     value: boolean,
     successMessage: string,
   ) => {
@@ -286,6 +291,25 @@ export default function Settings() {
                 )
               }
               disabled={autosavingSwitch.startOnBootMinimized}
+            />
+          </SettingRow>
+
+          <div className="h-px bg-border/50" />
+
+          <SettingRow
+            label="Hide tray icon"
+            description="Run without a tray icon; starting minimized does nothing and closing the app quits it"
+          >
+            <Switch
+              checked={localSettings.hideTrayIcon}
+              onCheckedChange={(checked) =>
+                void saveSwitchSetting(
+                  "hideTrayIcon",
+                  checked,
+                  checked ? "Tray icon hidden" : "Tray icon shown",
+                )
+              }
+              disabled={autosavingSwitch.hideTrayIcon}
             />
           </SettingRow>
         </div>

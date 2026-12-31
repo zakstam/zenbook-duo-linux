@@ -36,6 +36,7 @@ export const DEFAULT_DUO_SETTINGS: DuoSettings = {
   keyOverrides: {},
   dockNotifications: true,
   invertMicLed: false,
+  hideTrayIcon: false,
 };
 
 export function withDuoSettingsDefaults(settings: Partial<DuoSettings>): DuoSettings {

@@ -21,7 +21,7 @@ function topRow(desktop: Desktop | null, hardwareFnLock: boolean): { key: string
     { key: "F5", label: "Brightness down" },
     { key: "F6", label: "Brightness up" },
     { key: "F7", label: "Share", detail: "Super+P" },
-    { key: "F8", label: "Screen arrows", detail: "XF86Launch2" },
+    { key: "F8", label: "Move window", detail: "Moves the active window to the second screen" },
     {
       key: "F9",
       label: "Mic mute",

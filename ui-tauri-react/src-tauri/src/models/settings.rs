@@ -53,6 +53,9 @@ pub struct DuoSettings {
     /// Light the mic-mute LED while the microphone is on instead of muted.
     #[serde(default)]
     pub invert_mic_led: bool,
+    /// Hide the Zenbook Duo Control tray icon.
+    #[serde(default)]
+    pub hide_tray_icon: bool,
 }
 
 impl Default for DuoSettings {
@@ -74,6 +77,7 @@ impl Default for DuoSettings {
             key_overrides: Default::default(),
             dock_notifications: DEFAULT_DOCK_NOTIFICATIONS,
             invert_mic_led: false,
+            hide_tray_icon: false,
         }
     }
 }
@@ -226,6 +230,7 @@ mod tests {
         assert_eq!(settings.custom_theme, None);
         assert_eq!(settings.dock_notifications, DEFAULT_DOCK_NOTIFICATIONS);
         assert!(!settings.invert_mic_led);
+        assert!(!settings.hide_tray_icon);
     }
 
     #[test]

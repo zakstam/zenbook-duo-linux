@@ -320,6 +320,7 @@ data.setdefault("customTheme", None)
 data.setdefault("invertSensorRotation", False)
 data.setdefault("dockNotifications", True)
 data.setdefault("invertMicLed", False)
+data.setdefault("hideTrayIcon", False)
 
 data["defaultBacklight"] = default_backlight
 data["defaultScale"] = default_scale

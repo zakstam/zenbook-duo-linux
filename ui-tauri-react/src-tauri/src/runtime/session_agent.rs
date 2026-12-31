@@ -238,6 +238,13 @@ pub(crate) fn dispatch_session_command(payload: SessionCommand) -> SessionRespon
             Err(message) => SessionResponse::Error { message },
         },
         SessionCommand::ToggleSecondaryScreen { scale } => {
+            if brightness_sync::keyboard_attached_from_runtime() {
+                show_osd_feedback(
+                    "input-keyboard-symbolic",
+                    "Detach keyboard to toggle the second screen",
+                );
+                return SessionResponse::Ack;
+            }
             match screen_cycle::toggle_secondary_screen(
                 scale,
                 session::detect_backend_from_env(),

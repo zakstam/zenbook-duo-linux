@@ -7,6 +7,9 @@
 //! OSD without changing the display: release and press again within 500 ms to
 //! move the highlight, click an option with the mouse, and the highlighted
 //! layout is applied only once the menu closes (idle for 500 ms).
+//!
+//! F8 (XF86Launch2) moves the active window to the secondary panel with the
+//! same relative geometry, or shows an error if the secondary panel is off.
 
 use std::time::Duration;
 
@@ -18,8 +21,10 @@ use crate::runtime::session_agent::{kde_osd, screen_cycle, session_agent_log_war
 
 const COMPONENT: &str = "zenbook-duo-cycle";
 const ACTION: &str = "CycleScreens";
-const COMPONENT_FRIENDLY: &str = "Zenbook Duo";
 const ACTION_FRIENDLY: &str = "Cycle Screens";
+const MOVE_ACTION: &str = "MoveWindowToSecondary";
+const MOVE_ACTION_FRIENDLY: &str = "Move Window to Secondary Screen";
+const COMPONENT_FRIENDLY: &str = "Zenbook Duo";
 const KSCREEN_COMPONENT: &str = "org.kde.kscreen.desktop";
 const KSCREEN_ACTION: &str = "ShowOSD";
 const KSCREEN_COMPONENT_FRIENDLY: &str = "Display Configuration";
@@ -27,6 +32,8 @@ const KSCREEN_ACTION_FRIENDLY: &str = "Switch Display";
 
 /// Meta+P, as KGlobalAccel stores a QKeySequence (modifier bits | Qt key).
 const META_P: [i32; 4] = [268435536, 0, 0, 0];
+/// XF86Launch2 (F8), as Qt::Key_Launch2.
+const F8: [i32; 4] = [16777380, 0, 0, 0];
 const SET_PRESENT_NO_AUTOLOADING: u32 = 2 | 4;
 const NO_AUTOLOADING: u32 = 4;
 
@@ -100,6 +107,25 @@ async fn run_once() -> Result<(), String> {
         .await
         .map_err(|e| format!("bind KDE Super+P shortcut: {e}"))?;
 
+    let move_action_id = vec![
+        COMPONENT.to_string(),
+        MOVE_ACTION.to_string(),
+        COMPONENT_FRIENDLY.to_string(),
+        MOVE_ACTION_FRIENDLY.to_string(),
+    ];
+    accel
+        .call::<_, _, ()>("doRegister", &move_action_id)
+        .await
+        .map_err(|e| format!("register KGlobalAccel F8 action: {e}"))?;
+    let f8_keys: Vec<(Vec<i32>,)> = vec![(F8.to_vec(),)];
+    accel
+        .call::<_, _, Vec<(Vec<i32>,)>>(
+            "setShortcutKeys",
+            &(move_action_id, f8_keys, SET_PRESENT_NO_AUTOLOADING),
+        )
+        .await
+        .map_err(|e| format!("bind KDE F8 shortcut: {e}"))?;
+
     let component_path = format!("/component/{}", COMPONENT.replace(['.', '-'], "_"));
     let component = zbus::Proxy::new(
         &connection,
@@ -137,10 +163,24 @@ async fn run_once() -> Result<(), String> {
                 let Some(message) = message else {
                     return Err("KGlobalAccel pressed stream ended".into());
                 };
-                if !is_our_action(&message) || key_down {
+                let Some(action) = our_action(&message) else {
+                    continue;
+                };
+                if action == MOVE_ACTION {
+                    move_active_window_to_secondary(&connection).await;
+                    continue;
+                }
+                if action != ACTION || key_down {
                     continue;
                 }
                 key_down = true;
+                if super::brightness_sync::keyboard_attached_from_runtime() {
+                    super::show_osd_feedback(
+                        "input-keyboard-symbolic",
+                        "Detach keyboard to switch screens",
+                    );
+                    continue;
+                }
                 if menu_open {
                     // A new press while the chooser is still open moves the highlight.
                     selection = screen_cycle::next_osd_target(selection);
@@ -165,7 +205,7 @@ async fn run_once() -> Result<(), String> {
                 let Some(message) = message else {
                     return Err("KGlobalAccel released stream ended".into());
                 };
-                if !is_our_action(&message) {
+                if our_action(&message).as_deref() != Some(ACTION) {
                     continue;
                 }
                 key_down = false;
@@ -248,11 +288,73 @@ async fn run_once() -> Result<(), String> {
     }
 }
 
-fn is_our_action(message: &zbus::Message) -> bool {
-    matches!(
-        message.body().deserialize::<(String, String, i64)>(),
-        Ok((component, action, _)) if component == COMPONENT && action == ACTION
+fn our_action(message: &zbus::Message) -> Option<String> {
+    let Ok((component, action, _)) = message.body().deserialize::<(String, String, i64)>() else {
+        return None;
+    };
+    (component == COMPONENT).then_some(action)
+}
+
+const MOVE_WINDOW_SCRIPT: &str =
+    include_str!("../../../resources/zenbook-duo-move-window.js");
+
+async fn move_active_window_to_secondary(connection: &zbus::Connection) {
+    match screen_cycle::kde_secondary_screen_on() {
+        Ok(true) => {}
+        Ok(false) => {
+            super::show_osd_feedback(
+                "dialog-error-symbolic",
+                "Cannot move window: second screen off",
+            );
+            return;
+        }
+        Err(err) => {
+            session_agent_log_warn(format!("Could not check secondary screen: {err}"));
+            super::show_osd_feedback(
+                "dialog-error-symbolic",
+                "Cannot move window: second screen off",
+            );
+            return;
+        }
+    }
+    if let Err(err) = run_move_window_script(connection).await {
+        session_agent_log_warn(format!("KDE F8 move window failed: {err}"));
+        super::show_osd_feedback("dialog-error-symbolic", "Could not move window");
+    }
+}
+
+async fn run_move_window_script(connection: &zbus::Connection) -> Result<(), String> {
+    let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
+        .map_err(|_| "XDG_RUNTIME_DIR is not set".to_string())?;
+    let script_path = std::path::Path::new(&runtime_dir)
+        .join("zenbook-duo")
+        .join("move-window.js");
+    if let Some(parent) = script_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create script dir: {e}"))?;
+    }
+    std::fs::write(&script_path, MOVE_WINDOW_SCRIPT)
+        .map_err(|e| format!("write KWin script: {e}"))?;
+
+    let scripting = zbus::Proxy::new(
+        connection,
+        "org.kde.KWin",
+        "/Scripting",
+        "org.kde.kwin.Scripting",
     )
+    .await
+    .map_err(|e| format!("KWin Scripting: {e}"))?;
+    let plugin = "zenbook-duo-move-window";
+    let _: Result<bool, zbus::Error> = scripting.call("unloadScript", &plugin.to_string()).await;
+    let script = script_path.to_string_lossy().to_string();
+    let _: i32 = scripting
+        .call("loadScript", &(script, plugin.to_string()))
+        .await
+        .map_err(|e| format!("KWin loadScript: {e}"))?;
+    let _: () = scripting
+        .call("start", &())
+        .await
+        .map_err(|e| format!("KWin Scripting.start: {e}"))?;
+    Ok(())
 }
 
 fn apply_next_instant(

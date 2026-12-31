@@ -216,6 +216,13 @@ fn parse_active_connectors(output: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether KDE has the secondary internal panel enabled.
+pub(crate) fn kde_secondary_screen_on() -> Result<bool, String> {
+    Ok(kde_active_connectors()?
+        .iter()
+        .any(|connector| connector == SECONDARY_INTERNAL_CONNECTOR))
+}
+
 /// Outputs KDE has enabled.
 pub(crate) fn kde_active_connectors() -> Result<Vec<String>, String> {
     let value = compositor::kscreen_json()?;

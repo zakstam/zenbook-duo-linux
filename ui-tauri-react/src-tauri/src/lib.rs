@@ -15,6 +15,9 @@ use tauri::{
 
 use commands::events::create_event_buffer;
 
+const TRAY_ID: &str = "zenbook-duo";
+static ALLOW_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // WebKitGTK's DMABUF renderer costs ~100 MB more RSS on Wayland while
@@ -42,9 +45,16 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let start_minimized = std::env::args().any(|arg| arg == "--start-minimized");
+            let settings = crate::commands::settings::load_settings_local();
+
+            // No tray and no window means nothing to reopen: don't linger hidden.
+            if start_minimized && settings.hide_tray_icon {
+                std::process::exit(0);
+            }
 
             // Build tray menu
             build_tray(&handle)?;
+            apply_tray_visibility(&handle, !settings.hide_tray_icon);
 
             // Start background watchers
             watchers::start_all_watchers(&handle, event_buffer.clone());
@@ -56,10 +66,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Minimize to tray on close instead of quitting.
+            // Minimize to tray on close, unless the tray icon is hidden: then
+            // closing the window is how the user quits.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                if crate::commands::settings::load_settings_local().hide_tray_icon {
+                    ALLOW_EXIT.store(true, std::sync::atomic::Ordering::SeqCst);
+                } else {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -108,11 +123,17 @@ pub fn run() {
     // action (code Some) should end the process.
     app.run(|_app, event| {
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-            if code.is_none() {
+            if code.is_none() && !ALLOW_EXIT.load(std::sync::atomic::Ordering::SeqCst) {
                 api.prevent_exit();
             }
         }
     });
+}
+
+pub(crate) fn apply_tray_visibility(app: &tauri::AppHandle, visible: bool) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_visible(visible);
+    }
 }
 
 /// Show the window, creating it on first use so a tray-only start does not
@@ -201,7 +222,7 @@ fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
         ],
     )?;
 
-    let tray_builder = TrayIconBuilder::new()
+    let tray_builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("Zenbook Duo Control")
         .on_menu_event(move |app, event| {

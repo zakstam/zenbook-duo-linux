@@ -132,9 +132,10 @@ fn save_settings_daemon_result(response: Result<DaemonResponse, String>) -> Resu
 }
 
 #[tauri::command]
-pub fn save_settings(settings: DuoSettings) -> Result<(), String> {
+pub fn save_settings(settings: DuoSettings, app: tauri::AppHandle) -> Result<(), String> {
     sync_autostart_entry(&settings)?;
     save_settings_local(settings.clone())?;
+    crate::apply_tray_visibility(&app, !settings.hide_tray_icon);
 
     save_settings_daemon_result(client::request(DaemonRequest::SaveSettings { settings }))
 }

@@ -421,6 +421,7 @@ expected = {
     "customTheme": None,
     "dockNotifications": True,
     "invertMicLed": False,
+    "hideTrayIcon": False,
 }
 for key, value in expected.items():
     if settings.get(key) != value:
