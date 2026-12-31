@@ -146,3 +146,36 @@ pub(crate) fn show_toast(label: &str) -> Result<(), String> {
     });
     Ok(())
 }
+
+/// Power-mode selector. `value` is `<mode>|<raw_available 0/1>`. The exit code
+/// is 1..4 when a tile is clicked (Eco/Equilibrated/Supremacy/RAW) and 0 when
+/// the 3 s timer expires.
+pub(crate) fn spawn_power_osd(
+    value: &str,
+    generation: u64,
+    sender: UnboundedSender<(u64, Option<i32>)>,
+) -> Result<u32, String> {
+    let mut child = spawn_qml(&["power", value])?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let code = child.wait().ok().and_then(|status| status.code());
+        let _ = sender.send((generation, code));
+    });
+    Ok(pid)
+}
+
+/// Battery-mode selector. `value` is `<mode>|<limit>|<low>|<dir>`. Exit codes
+/// 1..3 select Normal / AC only / Long session; 0 is the idle timeout.
+pub(crate) fn spawn_battery_osd(
+    value: &str,
+    generation: u64,
+    sender: UnboundedSender<(u64, Option<i32>)>,
+) -> Result<u32, String> {
+    let mut child = spawn_qml(&["battery", value])?;
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let code = child.wait().ok().and_then(|status| status.code());
+        let _ = sender.send((generation, code));
+    });
+    Ok(pid)
+}

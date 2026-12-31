@@ -1,6 +1,11 @@
 //! KDE's Share shortcut (Super+P) cycles the Duo's screens in three states:
 //! both on -> top only -> bottom only -> both on, with a clickable OSD.
 //!
+//! Shift+Super+P cycles the four custom power modes (Eco, Equilibrated,
+//! Supremacy, RAW) and shows the 3 s clickable power OSD; RAW is skipped and
+//! greyed out when unavailable. Shift+Super+B toggles the battery charge limit
+//! between the configured low value and 100% and shows a toast.
+//!
 //! KScreen owns Meta+P by default, so the session agent disables KScreen's
 //! "Switch Display" action and registers its own KGlobalAccel action on
 //! Meta+P. A quick tap applies the next state immediately. Holding opens the
@@ -11,17 +16,26 @@
 //! F8 (XF86Launch2) moves the active window to the secondary panel with the
 //! same relative geometry, or shows an error if the secondary panel is off.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use crate::ipc::protocol::{DaemonRequest, DaemonResponse};
+use crate::models::{BatteryMode, PowerMode, PowerStatus};
+use crate::runtime::client;
 use crate::runtime::session_agent::screen_cycle::ScreenTarget;
 use crate::runtime::session_agent::{kde_osd, screen_cycle, session_agent_log_warn};
 
 const COMPONENT: &str = "zenbook-duo-cycle";
 const ACTION: &str = "CycleScreens";
 const ACTION_FRIENDLY: &str = "Cycle Screens";
+const POWER_ACTION: &str = "CyclePowerMode";
+const POWER_ACTION_FRIENDLY: &str = "Cycle Power Mode";
+const BATTERY_ACTION: &str = "ToggleBatteryLimit";
+const BATTERY_ACTION_FRIENDLY: &str = "Toggle Battery Charge Limit";
 const MOVE_ACTION: &str = "MoveWindowToSecondary";
 const MOVE_ACTION_FRIENDLY: &str = "Move Window to Secondary Screen";
 const COMPONENT_FRIENDLY: &str = "Zenbook Duo";
@@ -32,6 +46,10 @@ const KSCREEN_ACTION_FRIENDLY: &str = "Switch Display";
 
 /// Meta+P, as KGlobalAccel stores a QKeySequence (modifier bits | Qt key).
 const META_P: [i32; 4] = [268435536, 0, 0, 0];
+/// Shift+Meta+P (Qt ShiftModifier | MetaModifier | 'P').
+const SHIFT_META_P: [i32; 4] = [301989968, 0, 0, 0];
+/// Shift+Meta+B (Qt ShiftModifier | MetaModifier | 'B').
+const SHIFT_META_B: [i32; 4] = [301989954, 0, 0, 0];
 /// XF86Launch2 (F8), as Qt::Key_Launch2.
 const F8: [i32; 4] = [16777380, 0, 0, 0];
 const SET_PRESENT_NO_AUTOLOADING: u32 = 2 | 4;
@@ -43,6 +61,7 @@ const HOLD_DELAY: Duration = Duration::from_millis(300);
 /// press can move the highlight before the menu closes and applies it.
 const UNHELD_CLOSE_DELAY: Duration = Duration::from_millis(500);
 const DISABLED_TIMER: Duration = Duration::from_secs(3600);
+const POWER_OSD_DIR_NAME: &str = "zenbook-duo-osd";
 
 pub(crate) async fn watch() {
     loop {
@@ -126,6 +145,44 @@ async fn run_once() -> Result<(), String> {
         .await
         .map_err(|e| format!("bind KDE F8 shortcut: {e}"))?;
 
+    let power_action_id = vec![
+        COMPONENT.to_string(),
+        POWER_ACTION.to_string(),
+        COMPONENT_FRIENDLY.to_string(),
+        POWER_ACTION_FRIENDLY.to_string(),
+    ];
+    accel
+        .call::<_, _, ()>("doRegister", &power_action_id)
+        .await
+        .map_err(|e| format!("register KGlobalAccel power action: {e}"))?;
+    let power_keys: Vec<(Vec<i32>,)> = vec![(SHIFT_META_P.to_vec(),)];
+    accel
+        .call::<_, _, Vec<(Vec<i32>,)>>(
+            "setShortcutKeys",
+            &(power_action_id, power_keys, SET_PRESENT_NO_AUTOLOADING),
+        )
+        .await
+        .map_err(|e| format!("bind KDE Shift+Super+P shortcut: {e}"))?;
+
+    let battery_action_id = vec![
+        COMPONENT.to_string(),
+        BATTERY_ACTION.to_string(),
+        COMPONENT_FRIENDLY.to_string(),
+        BATTERY_ACTION_FRIENDLY.to_string(),
+    ];
+    accel
+        .call::<_, _, ()>("doRegister", &battery_action_id)
+        .await
+        .map_err(|e| format!("register KGlobalAccel battery action: {e}"))?;
+    let battery_keys: Vec<(Vec<i32>,)> = vec![(SHIFT_META_B.to_vec(),)];
+    accel
+        .call::<_, _, Vec<(Vec<i32>,)>>(
+            "setShortcutKeys",
+            &(battery_action_id, battery_keys, SET_PRESENT_NO_AUTOLOADING),
+        )
+        .await
+        .map_err(|e| format!("bind KDE Shift+Super+B shortcut: {e}"))?;
+
     let component_path = format!("/component/{}", COMPONENT.replace(['.', '-'], "_"));
     let component = zbus::Proxy::new(
         &connection,
@@ -151,6 +208,8 @@ async fn run_once() -> Result<(), String> {
     let mut key_down = false;
     let mut hold_pending = false;
     let mut menu_open = false;
+    let mut power_menu: Option<PowerMode> = None;
+    let mut battery_menu: Option<BatteryMode> = None;
     let mut selection = ScreenTarget::Both;
     let hold_timer = tokio::time::sleep(DISABLED_TIMER);
     tokio::pin!(hold_timer);
@@ -170,10 +229,132 @@ async fn run_once() -> Result<(), String> {
                     move_active_window_to_secondary(&connection).await;
                     continue;
                 }
+                if action == POWER_ACTION {
+                    close_battery_osd(&mut battery_menu, &mut osd_pid, &mut generation);
+                    match request_power(DaemonRequest::CyclePowerMode) {
+                        Ok(status) => match power_osd_dir() {
+                            Ok(dir) => {
+                                if let Err(err) = write_power_marker(
+                                    &dir,
+                                    status.mode,
+                                    status.raw_available,
+                                ) {
+                                    session_agent_log_warn(format!(
+                                        "KDE power OSD marker failed: {err}"
+                                    ));
+                                    super::show_osd_feedback(
+                                        "battery-good-symbolic",
+                                        &format!("Power mode: {}", status.mode.label()),
+                                    );
+                                    continue;
+                                }
+                                menu_open = false;
+                                hold_pending = false;
+                                close_timer
+                                    .as_mut()
+                                    .reset(Instant::now() + DISABLED_TIMER);
+                                if power_menu.is_none()
+                                    || !osd_pid.is_some_and(process_alive)
+                                {
+                                    show_power_osd(
+                                        &status,
+                                        &dir,
+                                        &mut generation,
+                                        &mut osd_pid,
+                                        &osd_tx,
+                                    );
+                                }
+                                power_menu = Some(status.mode);
+                            }
+                            Err(err) => {
+                                session_agent_log_warn(format!(
+                                    "KDE power OSD directory failed: {err}"
+                                ));
+                                super::show_osd_feedback(
+                                    "battery-good-symbolic",
+                                    &format!("Power mode: {}", status.mode.label()),
+                                );
+                            }
+                        },
+                        Err(err) => {
+                            session_agent_log_warn(format!(
+                                "KDE power mode shortcut failed: {err}"
+                            ));
+                            super::show_osd_feedback(
+                                "dialog-error-symbolic",
+                                "Power mode unavailable",
+                            );
+                        }
+                    }
+                    continue;
+                }
+                if action == BATTERY_ACTION {
+                    match request_power(DaemonRequest::CycleBatteryMode) {
+                        Ok(status) => match power_osd_dir() {
+                            Ok(dir) => {
+                                if let Err(err) = write_battery_marker(&dir, &status) {
+                                    session_agent_log_warn(format!(
+                                        "KDE battery OSD marker failed: {err}"
+                                    ));
+                                    continue;
+                                }
+                                if menu_open || hold_pending {
+                                    menu_open = false;
+                                    hold_pending = false;
+                                    if let Some(pid) = osd_pid.take() {
+                                        kde_osd::kill(pid);
+                                    }
+                                    generation += 1;
+                                    close_timer
+                                        .as_mut()
+                                        .reset(Instant::now() + DISABLED_TIMER);
+                                }
+                                close_power_osd(
+                                    &mut power_menu,
+                                    &mut osd_pid,
+                                    &mut generation,
+                                );
+                                if battery_menu.is_none()
+                                    || !osd_pid.is_some_and(process_alive)
+                                {
+                                    show_battery_osd(
+                                        &status,
+                                        &dir,
+                                        &mut generation,
+                                        &mut osd_pid,
+                                        &osd_tx,
+                                    );
+                                }
+                                battery_menu = Some(status.battery_mode);
+                            }
+                            Err(err) => {
+                                session_agent_log_warn(format!(
+                                    "KDE battery OSD directory failed: {err}"
+                                ));
+                                super::show_osd_feedback(
+                                    "battery-good-symbolic",
+                                    &format!("Battery: {}", status.battery_mode.label()),
+                                );
+                            }
+                        },
+                        Err(err) => {
+                            session_agent_log_warn(format!(
+                                "KDE battery mode shortcut failed: {err}"
+                            ));
+                            super::show_osd_feedback(
+                                "dialog-error-symbolic",
+                                "Battery mode unavailable",
+                            );
+                        }
+                    }
+                    continue;
+                }
                 if action != ACTION || key_down {
                     continue;
                 }
                 key_down = true;
+                close_power_osd(&mut power_menu, &mut osd_pid, &mut generation);
+                close_battery_osd(&mut battery_menu, &mut osd_pid, &mut generation);
                 if super::brightness_sync::keyboard_attached_from_runtime() {
                     super::show_osd_feedback(
                         "input-keyboard-symbolic",
@@ -205,6 +386,12 @@ async fn run_once() -> Result<(), String> {
                 let Some(message) = message else {
                     return Err("KGlobalAccel released stream ended".into());
                 };
+                if matches!(
+                    our_action(&message).as_deref(),
+                    Some(POWER_ACTION) | Some(BATTERY_ACTION)
+                ) {
+                    continue;
+                }
                 if our_action(&message).as_deref() != Some(ACTION) {
                     continue;
                 }
@@ -260,6 +447,57 @@ async fn run_once() -> Result<(), String> {
                     continue;
                 }
                 osd_pid = None;
+                if let Some(current_mode) = power_menu.take() {
+                    if let Ok(dir) = power_osd_dir() {
+                        clear_power_markers(&dir);
+                    }
+                    if let Some(mode) = code.and_then(PowerMode::from_osd_code) {
+                        if mode != current_mode {
+                            match request_power(DaemonRequest::SetPowerMode { mode }) {
+                                Ok(status) => {
+                                    let label = format!("Power mode: {}", status.mode.label());
+                                    if kde_osd::show_toast(&label).is_err() {
+                                        super::show_osd_feedback(
+                                            "battery-good-symbolic",
+                                            &label,
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    session_agent_log_warn(format!(
+                                        "KDE power mode selection failed: {err}"
+                                    ));
+                                    super::show_osd_feedback(
+                                        "dialog-error-symbolic",
+                                        "Power mode unavailable",
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if let Some(current_mode) = battery_menu.take() {
+                    if let Ok(dir) = power_osd_dir() {
+                        clear_battery_markers(&dir);
+                    }
+                    if let Some(mode) = code.and_then(BatteryMode::from_osd_code) {
+                        if mode != current_mode {
+                            if let Err(err) =
+                                request_power(DaemonRequest::SetBatteryMode { mode })
+                            {
+                                session_agent_log_warn(format!(
+                                    "KDE battery mode selection failed: {err}"
+                                ));
+                                super::show_osd_feedback(
+                                    "dialog-error-symbolic",
+                                    "Battery mode unavailable",
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
                 match code.and_then(ScreenTarget::from_osd_code) {
                     Some(target) => {
                         if let Err(err) = screen_cycle::select_three_state(target) {
@@ -392,6 +630,208 @@ fn apply_selection(
     }
 }
 
+fn process_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+fn request_power(request: DaemonRequest) -> Result<PowerStatus, String> {
+    match client::request(request)? {
+        DaemonResponse::PowerStatus { status } => Ok(status),
+        DaemonResponse::Error { message } => Err(message),
+        other => Err(format!("unexpected daemon response: {other:?}")),
+    }
+}
+
+fn power_osd_dir() -> Result<PathBuf, String> {
+    let runtime_dir = std::env::var("XDG_RUNTIME_DIR")
+        .map_err(|_| "XDG_RUNTIME_DIR is not set".to_string())?;
+    let dir = PathBuf::from(runtime_dir).join(POWER_OSD_DIR_NAME);
+    fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+fn marker_entries(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(prefix))
+        })
+        .collect()
+}
+
+fn power_marker_entries(dir: &Path) -> Vec<PathBuf> {
+    marker_entries(dir, "power-")
+}
+
+fn battery_marker_entries(dir: &Path) -> Vec<PathBuf> {
+    marker_entries(dir, "battery-")
+}
+
+/// Atomically rename the single marker so the live QML OSD sees a new state
+/// without being restarted (and without a transient empty directory).
+fn write_marker(dir: &Path, prefix: &str, name: String) -> Result<(), String> {
+    let target = dir.join(name);
+    let mut entries = marker_entries(dir, prefix);
+    if entries.len() == 1 && entries[0] == target {
+        return Ok(());
+    }
+    if let Some(old) = entries.first() {
+        if fs::rename(old, &target).is_err() {
+            fs::write(&target, b"").map_err(|e| format!("write {}: {e}", target.display()))?;
+            let _ = fs::remove_file(old);
+        }
+        entries.remove(0);
+        for extra in entries {
+            let _ = fs::remove_file(extra);
+        }
+    } else {
+        fs::write(&target, b"").map_err(|e| format!("write {}: {e}", target.display()))?;
+    }
+    Ok(())
+}
+
+fn write_power_marker(dir: &Path, mode: PowerMode, raw_available: bool) -> Result<(), String> {
+    write_marker(
+        dir,
+        "power-",
+        format!(
+            "power-{}-{}",
+            mode.osd_arg(),
+            if raw_available { 1 } else { 0 }
+        ),
+    )
+}
+
+fn write_battery_marker(dir: &Path, status: &PowerStatus) -> Result<(), String> {
+    write_marker(
+        dir,
+        "battery-",
+        format!(
+            "battery-{}-{}-{}-{}-{}",
+            status.battery_mode.osd_arg(),
+            status.battery_charge_limit,
+            status.battery_charge_low,
+            status.battery_charge_hold,
+            status.battery_percent.unwrap_or(status.battery_charge_hold)
+        ),
+    )
+}
+
+fn clear_power_markers(dir: &Path) {
+    for path in power_marker_entries(dir) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn clear_battery_markers(dir: &Path) {
+    for path in battery_marker_entries(dir) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn close_battery_osd(
+    battery_menu: &mut Option<BatteryMode>,
+    osd_pid: &mut Option<u32>,
+    generation: &mut u64,
+) {
+    if battery_menu.take().is_none() {
+        return;
+    }
+    if let Ok(dir) = power_osd_dir() {
+        clear_battery_markers(&dir);
+    }
+    if let Some(pid) = osd_pid.take() {
+        kde_osd::kill(pid);
+    }
+    *generation += 1;
+}
+
+fn show_battery_osd(
+    status: &PowerStatus,
+    dir: &Path,
+    generation: &mut u64,
+    osd_pid: &mut Option<u32>,
+    osd_tx: &mpsc::UnboundedSender<(u64, Option<i32>)>,
+) {
+    *generation += 1;
+    if let Some(pid) = osd_pid.take() {
+        kde_osd::kill(pid);
+    }
+    let value = format!(
+        "{}|{}|{}|{}|{}|{}",
+        status.battery_mode.osd_arg(),
+        status.battery_charge_limit,
+        status.battery_charge_low,
+        status.battery_charge_hold,
+        status.battery_percent.unwrap_or(status.battery_charge_hold),
+        dir.display()
+    );
+    match kde_osd::spawn_battery_osd(&value, *generation, osd_tx.clone()) {
+        Ok(pid) => *osd_pid = Some(pid),
+        Err(err) => {
+            session_agent_log_warn(format!("KDE battery OSD unavailable: {err}"));
+            clear_battery_markers(dir);
+            super::show_osd_feedback(
+                "battery-good-symbolic",
+                &format!("Battery: {}", status.battery_mode.label()),
+            );
+        }
+    }
+}
+
+fn close_power_osd(
+    power_menu: &mut Option<PowerMode>,
+    osd_pid: &mut Option<u32>,
+    generation: &mut u64,
+) {
+    if power_menu.take().is_none() {
+        return;
+    }
+    if let Ok(dir) = power_osd_dir() {
+        clear_power_markers(&dir);
+    }
+    if let Some(pid) = osd_pid.take() {
+        kde_osd::kill(pid);
+    }
+    *generation += 1;
+}
+
+fn show_power_osd(
+    status: &PowerStatus,
+    dir: &Path,
+    generation: &mut u64,
+    osd_pid: &mut Option<u32>,
+    osd_tx: &mpsc::UnboundedSender<(u64, Option<i32>)>,
+) {
+    *generation += 1;
+    if let Some(pid) = osd_pid.take() {
+        kde_osd::kill(pid);
+    }
+    let value = format!(
+        "{}|{}|{}",
+        status.mode.osd_arg(),
+        if status.raw_available { 1 } else { 0 },
+        dir.display()
+    );
+    match kde_osd::spawn_power_osd(&value, *generation, osd_tx.clone()) {
+        Ok(pid) => *osd_pid = Some(pid),
+        Err(err) => {
+            session_agent_log_warn(format!("KDE power OSD unavailable: {err}"));
+            clear_power_markers(dir);
+            super::show_osd_feedback(
+                "battery-good-symbolic",
+                &format!("Power mode: {}", status.mode.label()),
+            );
+        }
+    }
+}
+
 fn show_osd(
     mode: &str,
     target: ScreenTarget,
@@ -409,5 +849,75 @@ fn show_osd(
             session_agent_log_warn(format!("KDE screen OSD unavailable: {err}"));
             super::show_osd_feedback("video-display-symbolic", target.label());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_marker_updates_in_place_and_clears() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "zenbook-power-osd-test-{}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        write_power_marker(&dir, PowerMode::Equilibrated, false).unwrap();
+        let first = power_marker_entries(&dir);
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            first[0].file_name().unwrap().to_str().unwrap(),
+            "power-equilibrated-0"
+        );
+
+        write_power_marker(&dir, PowerMode::Supremacy, true).unwrap();
+        let second = power_marker_entries(&dir);
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            second[0].file_name().unwrap().to_str().unwrap(),
+            "power-supremacy-1"
+        );
+
+        clear_power_markers(&dir);
+        assert!(power_marker_entries(&dir).is_empty());
+
+        write_marker(&dir, "battery-", "battery-ac_only-80-75-80-80".into()).unwrap();
+        write_marker(&dir, "battery-", "battery-long_session-75-75-80-75".into()).unwrap();
+        let battery = battery_marker_entries(&dir);
+        assert_eq!(battery.len(), 1);
+        assert_eq!(
+            battery[0].file_name().unwrap().to_str().unwrap(),
+            "battery-long_session-75-75-80-75"
+        );
+        clear_battery_markers(&dir);
+        assert!(battery_marker_entries(&dir).is_empty());
+
+        let status = PowerStatus {
+            mode: PowerMode::Eco,
+            raw_available: false,
+            ac_online: true,
+            battery_percent: Some(77),
+            battery_mode: BatteryMode::Normal,
+            battery_charge_low: 75,
+            battery_charge_hold: 76,
+            battery_charge_limit: 100,
+            pl1_uw: 8_000_000,
+            pl2_uw: 22_000_000,
+        };
+        write_battery_marker(&dir, &status).unwrap();
+        let battery = battery_marker_entries(&dir);
+        assert_eq!(battery.len(), 1);
+        assert_eq!(
+            battery[0].file_name().unwrap().to_str().unwrap(),
+            "battery-normal-100-75-76-77"
+        );
+        clear_battery_markers(&dir);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
