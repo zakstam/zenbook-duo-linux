@@ -37,9 +37,17 @@ export const DEFAULT_DUO_SETTINGS: DuoSettings = {
   dockNotifications: true,
   invertMicLed: false,
   hideTrayIcon: false,
+  powerMode: "equilibrated",
+  batteryChargeLow: 75,
+  batteryChargeMode: "normal",
+  batteryChargeHold: 80,
 };
 
 export function withDuoSettingsDefaults(settings: Partial<DuoSettings>): DuoSettings {
+  const batteryChargeLow = Math.min(
+    95,
+    Math.max(70, Math.round(settings.batteryChargeLow ?? DEFAULT_DUO_SETTINGS.batteryChargeLow)),
+  );
   return {
     ...DEFAULT_DUO_SETTINGS,
     ...settings,
@@ -51,5 +59,12 @@ export function withDuoSettingsDefaults(settings: Partial<DuoSettings>): DuoSett
     keyboardBacklightIdleSecs:
       settings.keyboardBacklightIdleSecs ?? DEFAULT_DUO_SETTINGS.keyboardBacklightIdleSecs,
     keyOverrides: settings.keyOverrides ?? DEFAULT_DUO_SETTINGS.keyOverrides,
+    powerMode: settings.powerMode ?? DEFAULT_DUO_SETTINGS.powerMode,
+    batteryChargeLow,
+    batteryChargeMode: settings.batteryChargeMode ?? DEFAULT_DUO_SETTINGS.batteryChargeMode,
+    batteryChargeHold: Math.min(
+      100,
+      Math.max(20, Math.round(settings.batteryChargeHold ?? DEFAULT_DUO_SETTINGS.batteryChargeHold)),
+    ),
   };
 }
