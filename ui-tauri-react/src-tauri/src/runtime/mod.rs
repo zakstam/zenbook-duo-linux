@@ -14,6 +14,7 @@ pub mod logind;
 pub mod monitor;
 pub mod paths;
 pub mod policy;
+pub(crate) mod power;
 pub mod probe;
 pub mod router;
 pub mod runtime_dir;

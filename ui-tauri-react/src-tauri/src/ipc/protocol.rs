@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::usb_media_remap::UsbMediaRemapStatus;
 use crate::models::{
-    DaemonVersionInfo, DisplayLayout, DuoSettings, DuoStatus, HardwareEvent, Orientation,
+    BatteryMode, DaemonVersionInfo, DisplayLayout, DuoSettings, DuoStatus, HardwareEvent,
+    Orientation, PowerMode, PowerStatus,
 };
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -42,6 +43,15 @@ pub enum DaemonRequest {
     GetSettings,
     SaveSettings {
         settings: DuoSettings,
+    },
+    GetPowerStatus,
+    CyclePowerMode,
+    SetPowerMode {
+        mode: PowerMode,
+    },
+    CycleBatteryMode,
+    SetBatteryMode {
+        mode: BatteryMode,
     },
     SetBacklight {
         level: u8,
@@ -119,6 +129,9 @@ pub enum DaemonResponse {
     },
     Settings {
         settings: DuoSettings,
+    },
+    PowerStatus {
+        status: PowerStatus,
     },
     UsbMediaRemapStatus {
         status: UsbMediaRemapStatus,
@@ -203,6 +216,10 @@ pub enum SessionCommand {
     },
     ShowTouchToast {
         enabled: bool,
+    },
+    /// A floating power/battery-limit message shown by the session agent.
+    ShowPowerToast {
+        label: String,
     },
     /// Mic key + Up/Down: one step of the microphone volume.
     StepMicVolume {

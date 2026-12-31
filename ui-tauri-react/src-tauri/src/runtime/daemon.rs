@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-mod session_bridge;
+pub(crate) mod session_bridge;
 mod notification_sink;
 pub(crate) use notification_sink::notify_runtime_error;
 use notification_sink::NotificationSink;
@@ -45,6 +45,7 @@ pub async fn run() -> Result<(), String> {
     crate::runtime::monitor::start(state.clone());
     crate::runtime::logind::start(state.clone());
     crate::runtime::keyboard_battery::start(state.clone());
+    crate::runtime::power::start(state.clone());
 
     loop {
         let (stream, _) = listener
@@ -155,15 +156,54 @@ match payload {
     DaemonRequest::UsbMediaRemapStatus => DaemonResponse::UsbMediaRemapStatus {
         status: commands::usb_media_remap::get_status(),
     },
-    DaemonRequest::SaveSettings { settings } => {
-        let mut guard = state.write().await;
-        crate::runtime::key_overrides::publish(&settings.key_overrides);
-        guard.settings = settings;
-        guard.touch();
-        persist_state(&guard);
-        drop(guard);
+    DaemonRequest::SaveSettings { mut settings } => {
+        crate::runtime::power::sanitize_settings(
+            &mut settings,
+            crate::runtime::power::ac_online(),
+            crate::runtime::power::battery_percent(),
+        );
+        let applied = {
+            let mut guard = state.write().await;
+            crate::runtime::key_overrides::publish(&settings.key_overrides);
+            guard.settings = settings;
+            guard.touch();
+            save_user_settings(&guard);
+            persist_state(&guard);
+            let snapshot = guard.settings.clone();
+            drop(guard);
+            crate::runtime::power::apply_settings(&snapshot)
+        };
         crate::runtime::mic_led::refresh();
-        DaemonResponse::Ack
+        match applied {
+            Ok(()) => DaemonResponse::Ack,
+            Err(message) => DaemonResponse::Error { message },
+        }
+    }
+    DaemonRequest::GetPowerStatus => {
+        let status = crate::runtime::power::get_status(&state).await;
+        DaemonResponse::PowerStatus { status }
+    }
+    DaemonRequest::CyclePowerMode => match crate::runtime::power::cycle_mode(&state).await {
+        Ok(status) => DaemonResponse::PowerStatus { status },
+        Err(message) => DaemonResponse::Error { message },
+    },
+    DaemonRequest::SetPowerMode { mode } => {
+        match crate::runtime::power::set_mode(&state, mode).await {
+            Ok(status) => DaemonResponse::PowerStatus { status },
+            Err(message) => DaemonResponse::Error { message },
+        }
+    }
+    DaemonRequest::CycleBatteryMode => {
+        match crate::runtime::power::cycle_battery_mode(&state).await {
+            Ok(status) => DaemonResponse::PowerStatus { status },
+            Err(message) => DaemonResponse::Error { message },
+        }
+    }
+    DaemonRequest::SetBatteryMode { mode } => {
+        match crate::runtime::power::set_battery_mode(&state, mode).await {
+            Ok(status) => DaemonResponse::PowerStatus { status },
+            Err(message) => DaemonResponse::Error { message },
+        }
     }
     DaemonRequest::SetBacklight { level } => match hardware::hid::set_backlight(level) {
         Ok(()) => {
@@ -360,7 +400,7 @@ match payload {
 }
 }
 
-fn save_user_settings(state: &RuntimeState) {
+pub(super) fn save_user_settings(state: &RuntimeState) {
     if let Err(err) = crate::commands::settings::save_settings_local(state.settings.clone()) {
         log::warn!("failed to save user settings: {err}");
         let _ = logger::append_line(format!("rust-daemon: failed to save settings: {err}"));
@@ -425,7 +465,7 @@ fn remove_stale_socket(path: &Path) {
     }
 }
 
-fn persist_state(state: &RuntimeState) {
+pub(super) fn persist_state(state: &RuntimeState) {
     if let Err(err) = state.save() {
         log::warn!("failed to persist runtime state: {err}");
         let _ = logger::append_line(format!("rust-daemon: failed to persist state: {err}"));

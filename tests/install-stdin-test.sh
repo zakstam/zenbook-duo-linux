@@ -422,6 +422,10 @@ expected = {
     "dockNotifications": True,
     "invertMicLed": False,
     "hideTrayIcon": False,
+    "powerMode": "equilibrated",
+    "batteryChargeLow": 75,
+    "batteryChargeMode": "normal",
+    "batteryChargeHold": 80,
 }
 for key, value in expected.items():
     if settings.get(key) != value:

@@ -321,6 +321,10 @@ data.setdefault("invertSensorRotation", False)
 data.setdefault("dockNotifications", True)
 data.setdefault("invertMicLed", False)
 data.setdefault("hideTrayIcon", False)
+data.setdefault("powerMode", "equilibrated")
+data.setdefault("batteryChargeLow", 75)
+data.setdefault("batteryChargeMode", "normal")
+data.setdefault("batteryChargeHold", 80)
 
 data["defaultBacklight"] = default_backlight
 data["defaultScale"] = default_scale

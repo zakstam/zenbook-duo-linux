@@ -3,7 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::ipc::protocol::{DaemonRequest, DaemonResponse};
-use crate::models::DuoSettings;
+use crate::models::{
+    clamp_battery_charge_hold, clamp_battery_charge_low, BatteryMode, DuoSettings,
+};
 use crate::runtime::client;
 
 const AUTOSTART_FILE_NAME: &str = "zenbook-duo-control.desktop";
@@ -100,17 +102,54 @@ pub fn load_settings_local() -> DuoSettings {
         if v.get("setupCompleted").is_none() {
             settings.setup_completed = true;
         }
+        if v.get("batteryChargeMode").is_none() && settings.battery_charge_limited {
+            settings.battery_charge_mode = BatteryMode::LongSession;
+        }
     }
 
     crate::features::display_layout::scale::migrate_settings_scales(&mut settings);
+    settings.battery_charge_low = clamp_battery_charge_low(settings.battery_charge_low);
+    settings.battery_charge_hold = clamp_battery_charge_hold(settings.battery_charge_hold);
+    settings.battery_charge_limited = false;
     settings
 }
 
-pub fn save_settings_local(settings: DuoSettings) -> Result<(), String> {
+pub fn save_settings_local(mut settings: DuoSettings) -> Result<(), String> {
+    settings.battery_charge_low = clamp_battery_charge_low(settings.battery_charge_low);
+    settings.battery_charge_hold = clamp_battery_charge_hold(settings.battery_charge_hold);
+    settings.battery_charge_limited = false;
     let path = settings_path();
     let json =
         serde_json::to_string_pretty(&settings).map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))
+    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))?;
+    chown_to_target_user(&path);
+    Ok(())
+}
+
+/// The system daemon runs as root but writes the user's settings file. Keep
+/// the file owned by the desktop user so the Control Panel can still edit it.
+fn chown_to_target_user(path: &std::path::Path) {
+    #[cfg(unix)]
+    unsafe {
+        if libc::geteuid() != 0 {
+            return;
+        }
+        let uid = env::var("ZENBOOK_DUO_UID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        let gid = env::var("ZENBOOK_DUO_GID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        let (Some(uid), Some(gid)) = (uid, gid) else {
+            return;
+        };
+        use std::os::unix::ffi::OsStrExt;
+        if let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
+            let _ = libc::chown(c_path.as_ptr(), uid, gid);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 #[tauri::command]

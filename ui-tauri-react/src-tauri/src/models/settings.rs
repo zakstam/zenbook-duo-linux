@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+use super::power::{
+    BatteryMode, PowerMode, DEFAULT_BATTERY_CHARGE_HOLD, DEFAULT_BATTERY_CHARGE_LOW,
+};
 use super::DisplayLayout;
 
 pub const DEFAULT_BACKLIGHT_LEVEL: u8 = 0;
@@ -56,6 +59,21 @@ pub struct DuoSettings {
     /// Hide the Zenbook Duo Control tray icon.
     #[serde(default)]
     pub hide_tray_icon: bool,
+    /// Active custom power mode (Shift+Super+P).
+    #[serde(default)]
+    pub power_mode: PowerMode,
+    /// Long-session charge threshold (Shift+Super+B battery modes).
+    #[serde(default = "default_battery_charge_low")]
+    pub battery_charge_low: u8,
+    /// Three-state battery policy (Normal / AC only / Long session).
+    #[serde(default)]
+    pub battery_charge_mode: BatteryMode,
+    /// Threshold captured when AC-only mode was selected.
+    #[serde(default = "default_battery_charge_hold")]
+    pub battery_charge_hold: u8,
+    /// Legacy pre-battery-mode toggle; read for migration only.
+    #[serde(default, skip_serializing)]
+    pub battery_charge_limited: bool,
 }
 
 impl Default for DuoSettings {
@@ -78,6 +96,11 @@ impl Default for DuoSettings {
             dock_notifications: DEFAULT_DOCK_NOTIFICATIONS,
             invert_mic_led: false,
             hide_tray_icon: false,
+            power_mode: PowerMode::default(),
+            battery_charge_low: default_battery_charge_low(),
+            battery_charge_mode: BatteryMode::default(),
+            battery_charge_hold: default_battery_charge_hold(),
+            battery_charge_limited: false,
         }
     }
 }
@@ -201,6 +224,14 @@ fn default_dock_notifications() -> bool {
     DEFAULT_DOCK_NOTIFICATIONS
 }
 
+fn default_battery_charge_low() -> u8 {
+    DEFAULT_BATTERY_CHARGE_LOW
+}
+
+fn default_battery_charge_hold() -> u8 {
+    DEFAULT_BATTERY_CHARGE_HOLD
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +262,30 @@ mod tests {
         assert_eq!(settings.dock_notifications, DEFAULT_DOCK_NOTIFICATIONS);
         assert!(!settings.invert_mic_led);
         assert!(!settings.hide_tray_icon);
+        assert_eq!(settings.power_mode, PowerMode::Equilibrated);
+        assert_eq!(settings.battery_charge_low, DEFAULT_BATTERY_CHARGE_LOW);
+        assert_eq!(settings.battery_charge_mode, BatteryMode::Normal);
+        assert_eq!(settings.battery_charge_hold, DEFAULT_BATTERY_CHARGE_HOLD);
+    }
+
+    #[test]
+    fn settings_saved_before_power_fields_use_safe_defaults() {
+        let settings: DuoSettings = serde_json::from_str("{}").expect("empty settings");
+        assert_eq!(settings.power_mode, PowerMode::Equilibrated);
+        assert_eq!(settings.battery_charge_low, 75);
+        assert_eq!(settings.battery_charge_mode, BatteryMode::Normal);
+        assert_eq!(settings.battery_charge_hold, 80);
+        assert!(!settings.battery_charge_limited);
+    }
+
+    #[test]
+    fn legacy_battery_limit_toggle_migrates_to_long_session() {
+        let settings: DuoSettings = serde_json::from_str(
+            r#"{"batteryChargeLow":75,"batteryChargeLimited":true}"#,
+        )
+        .expect("legacy settings");
+        assert!(settings.battery_charge_limited);
+        assert_eq!(settings.battery_charge_low, 75);
     }
 
     #[test]

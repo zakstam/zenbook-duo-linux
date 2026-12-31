@@ -274,6 +274,10 @@ pub(crate) fn dispatch_session_command(payload: SessionCommand) -> SessionRespon
             );
             SessionResponse::Ack
         }
+        SessionCommand::ShowPowerToast { label } => {
+            show_osd_feedback("battery-good-symbolic", &label);
+            SessionResponse::Ack
+        }
     }
 }
 
