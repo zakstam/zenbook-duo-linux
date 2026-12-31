@@ -25,6 +25,9 @@ pub struct DuoSettings {
     pub sync_brightness: bool,
     #[serde(default)]
     pub theme: ThemePreference,
+    /// Colours used when `theme` is `custom`, shared by the UI and the OSD.
+    #[serde(default)]
+    pub custom_theme: Option<CustomTheme>,
     #[serde(default = "default_usb_media_remap_enabled")]
     pub usb_media_remap_enabled: bool,
     #[serde(default = "default_start_on_boot_minimized")]
@@ -47,6 +50,12 @@ pub struct DuoSettings {
     /// Show a pop-up/notification when the keyboard is attached or detached.
     #[serde(default = "default_dock_notifications")]
     pub dock_notifications: bool,
+    /// Light the mic-mute LED while the microphone is on instead of muted.
+    #[serde(default)]
+    pub invert_mic_led: bool,
+    /// Hide the Zenbook Duo Control tray icon.
+    #[serde(default)]
+    pub hide_tray_icon: bool,
 }
 
 impl Default for DuoSettings {
@@ -57,6 +66,7 @@ impl Default for DuoSettings {
             auto_dual_screen: true,
             sync_brightness: true,
             theme: ThemePreference::System,
+            custom_theme: None,
             usb_media_remap_enabled: default_usb_media_remap_enabled(),
             start_on_boot_minimized: default_start_on_boot_minimized(),
             invert_sensor_rotation: default_invert_sensor_rotation(),
@@ -66,6 +76,8 @@ impl Default for DuoSettings {
             keyboard_backlight_idle_secs: 0,
             key_overrides: Default::default(),
             dock_notifications: DEFAULT_DOCK_NOTIFICATIONS,
+            invert_mic_led: false,
+            hide_tray_icon: false,
         }
     }
 }
@@ -77,6 +89,92 @@ pub enum ThemePreference {
     System,
     Light,
     Dark,
+    Custom,
+}
+
+/// Custom UI/OSD colours, as CSS hex colours.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomTheme {
+    #[serde(default = "custom_dark_background")]
+    pub background: String,
+    #[serde(default = "custom_dark_surface")]
+    pub surface: String,
+    #[serde(default = "custom_dark_foreground")]
+    pub foreground: String,
+    #[serde(default = "custom_dark_muted")]
+    pub muted: String,
+    #[serde(default = "custom_dark_accent")]
+    pub accent: String,
+    #[serde(default = "custom_dark_on_accent")]
+    pub on_accent: String,
+    #[serde(default = "custom_dark_border")]
+    pub border: String,
+    #[serde(default = "custom_dark_danger")]
+    pub danger: String,
+    #[serde(default = "custom_dark_success")]
+    pub success: String,
+}
+
+impl Default for CustomTheme {
+    fn default() -> Self {
+        Self {
+            background: custom_dark_background(),
+            surface: custom_dark_surface(),
+            foreground: custom_dark_foreground(),
+            muted: custom_dark_muted(),
+            accent: custom_dark_accent(),
+            on_accent: custom_dark_on_accent(),
+            border: custom_dark_border(),
+            danger: custom_dark_danger(),
+            success: custom_dark_success(),
+        }
+    }
+}
+
+impl CustomTheme {
+    /// Light defaults mirroring the Control Panel's built-in light theme.
+    pub fn light() -> Self {
+        Self {
+            background: "#fafafa".into(),
+            surface: "#ffffff".into(),
+            foreground: "#2e2f3a".into(),
+            muted: "#7a7c8f".into(),
+            accent: "#179287".into(),
+            on_accent: "#ffffff".into(),
+            border: "#e1e2ea".into(),
+            danger: "#d94a4a".into(),
+            success: "#2e9d57".into(),
+        }
+    }
+}
+
+fn custom_dark_background() -> String {
+    "#171821".into()
+}
+fn custom_dark_surface() -> String {
+    "#242531".into()
+}
+fn custom_dark_foreground() -> String {
+    "#ececf3".into()
+}
+fn custom_dark_muted() -> String {
+    "#9b9caa".into()
+}
+fn custom_dark_accent() -> String {
+    "#5fd4c8".into()
+}
+fn custom_dark_on_accent() -> String {
+    "#10201e".into()
+}
+fn custom_dark_border() -> String {
+    "#383a4a".into()
+}
+fn custom_dark_danger() -> String {
+    "#f27474".into()
+}
+fn custom_dark_success() -> String {
+    "#6fce8f".into()
 }
 
 fn default_backlight() -> u8 {
@@ -129,7 +227,10 @@ mod tests {
         assert!(settings.auto_dual_screen);
         assert!(settings.sync_brightness);
         assert_eq!(settings.theme, ThemePreference::System);
+        assert_eq!(settings.custom_theme, None);
         assert_eq!(settings.dock_notifications, DEFAULT_DOCK_NOTIFICATIONS);
+        assert!(!settings.invert_mic_led);
+        assert!(!settings.hide_tray_icon);
     }
 
     #[test]

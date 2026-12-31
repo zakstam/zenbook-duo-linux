@@ -86,6 +86,17 @@ pub(crate) fn gnome_with_active_externals(panels: DisplayLayout) -> DisplayLayou
     with_externals(panels, &current, &active)
 }
 
+/// `panels` plus the external screens that are on now, read from KDE.
+pub(crate) fn kde_with_active_externals(panels: DisplayLayout) -> DisplayLayout {
+    let Ok(current) = crate::hardware::display_layout::get_display_layout() else {
+        return panels;
+    };
+    let Ok(active) = super::screen_cycle::kde_active_connectors() else {
+        return panels;
+    };
+    with_externals(panels, &current, &active)
+}
+
 /// The external screens that are turned on, as they are now.
 pub(crate) fn active_externals(current: &DisplayLayout, active: &[String]) -> Vec<DisplayInfo> {
     current

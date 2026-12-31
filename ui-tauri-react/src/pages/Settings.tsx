@@ -6,7 +6,8 @@ import {
   patchSettingsDraft,
   saveSettingsDraft,
 } from "@/lib/settings-service";
-import type { DuoSettings, ThemePreference } from "@/types/duo";
+import type { CustomTheme, DuoSettings, ThemePreference } from "@/types/duo";
+import { normalizeCustomTheme } from "@/lib/theme";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -25,6 +26,18 @@ import {
 } from "@/components/ui/select";
 import { IconDeviceFloppy, IconKeyboard, IconPlayerPause, IconPlayerPlay, IconRotate } from "@tabler/icons-react";
 
+const CUSTOM_THEME_FIELDS: Array<{ key: keyof CustomTheme; label: string }> = [
+  { key: "background", label: "Background" },
+  { key: "surface", label: "Surface" },
+  { key: "foreground", label: "Text" },
+  { key: "muted", label: "Muted text" },
+  { key: "accent", label: "Accent" },
+  { key: "onAccent", label: "On accent" },
+  { key: "border", label: "Border" },
+  { key: "danger", label: "Danger" },
+  { key: "success", label: "Success" },
+];
+
 export default function Settings() {
   const connectionType = useStoreSelector((s) => s.status.connectionType);
   // Backlight sleep uses GNOME's idle monitor; other desktops don't run it.
@@ -34,7 +47,16 @@ export default function Settings() {
   const { setTheme } = useTheme();
   const [saving, setSaving] = useState(false);
   const [autosavingSwitch, setAutosavingSwitch] = useState<
-    Partial<Record<"startOnBootMinimized" | "invertSensorRotation" | "dockNotifications", boolean>>
+    Partial<
+      Record<
+        | "startOnBootMinimized"
+        | "invertSensorRotation"
+        | "dockNotifications"
+        | "invertMicLed"
+        | "hideTrayIcon",
+        boolean
+      >
+    >
   >({});
   const [localSettings, setLocalSettings] = useState<DuoSettings>(() =>
     createSettingsDraft(settings),
@@ -67,8 +89,19 @@ export default function Settings() {
     setLocalSettings((prev) => patchSettingsDraft(prev, key, value));
   };
 
+  const customTheme = normalizeCustomTheme(localSettings.customTheme);
+
+  const updateCustomTheme = (key: keyof CustomTheme, value: string) => {
+    updateLocal("customTheme", { ...customTheme, [key]: value });
+  };
+
   const saveSwitchSetting = async (
-    key: "startOnBootMinimized" | "invertSensorRotation" | "dockNotifications",
+    key:
+      | "startOnBootMinimized"
+      | "invertSensorRotation"
+      | "dockNotifications"
+      | "invertMicLed"
+      | "hideTrayIcon",
     value: boolean,
     successMessage: string,
   ) => {
@@ -212,9 +245,35 @@ export default function Settings() {
                 <SelectItem value="system">System</SelectItem>
                 <SelectItem value="dark">Dark</SelectItem>
                 <SelectItem value="light">Light</SelectItem>
+                <SelectItem value="custom">Custom</SelectItem>
               </SelectContent>
             </Select>
           </SettingRow>
+
+          {localSettings.theme === "custom" && (
+            <SettingRow
+              label="Custom colours"
+              description="Used by the Control Panel and the KDE OSD"
+            >
+              <div className="grid w-full max-w-md grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+                {CUSTOM_THEME_FIELDS.map(({ key, label }) => (
+                  <label
+                    key={key}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                  >
+                    <span>{label}</span>
+                    <input
+                      type="color"
+                      value={customTheme[key]}
+                      onChange={(event) => updateCustomTheme(key, event.target.value)}
+                      aria-label={`${label} colour`}
+                      className="h-6 w-8 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                    />
+                  </label>
+                ))}
+              </div>
+            </SettingRow>
+          )}
 
           <div className="h-px bg-border/50" />
 
@@ -232,6 +291,25 @@ export default function Settings() {
                 )
               }
               disabled={autosavingSwitch.startOnBootMinimized}
+            />
+          </SettingRow>
+
+          <div className="h-px bg-border/50" />
+
+          <SettingRow
+            label="Hide tray icon"
+            description="Run without a tray icon; starting minimized does nothing and closing the app quits it"
+          >
+            <Switch
+              checked={localSettings.hideTrayIcon}
+              onCheckedChange={(checked) =>
+                void saveSwitchSetting(
+                  "hideTrayIcon",
+                  checked,
+                  checked ? "Tray icon hidden" : "Tray icon shown",
+                )
+              }
+              disabled={autosavingSwitch.hideTrayIcon}
             />
           </SettingRow>
         </div>
@@ -350,6 +428,25 @@ export default function Settings() {
                 )
               }
               disabled={autosavingSwitch.dockNotifications}
+            />
+          </SettingRow>
+
+          <div className="h-px bg-border/50" />
+
+          <SettingRow
+            label="Invert microphone LED"
+            description="Light the mic-mute LED while the microphone is on instead of muted"
+          >
+            <Switch
+              checked={localSettings.invertMicLed}
+              onCheckedChange={(checked) =>
+                void saveSwitchSetting(
+                  "invertMicLed",
+                  checked,
+                  checked ? "Microphone LED inverted" : "Microphone LED restored",
+                )
+              }
+              disabled={autosavingSwitch.invertMicLed}
             />
           </SettingRow>
         </div>

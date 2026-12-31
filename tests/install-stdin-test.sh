@@ -225,12 +225,31 @@ fi
 for service_name in \
   'SYSTEM_SERVICE_NAME="zenbook-duo-rust-daemon.service"' \
   'LIFECYCLE_SERVICE_NAME="zenbook-duo-rust-lifecycle.service"' \
-  'USER_SERVICE_NAME="zenbook-duo-session-agent.service"'; do
+  'USER_SERVICE_NAME="zenbook-duo-session-agent.service"' \
+  'LOGIN_LAYOUT_SERVICE_NAME="zenbook-duo-login-layout.service"'; do
   if ! grep -q "${service_name}" "${ROOT_DIR}/install-rust-runtime.sh"; then
     echo "FAIL: runtime installer should keep service name ${service_name}" >&2
     exit 1
   fi
 done
+
+if ! grep -Fq 'resources/zenbook-duo-osd.qml' "${ROOT_DIR}/install-rust-runtime.sh"; then
+  echo "FAIL: runtime installer should install the KDE OSD QML asset" >&2
+  exit 1
+fi
+
+if [ ! -f "${ROOT_DIR}/ui-tauri-react/src-tauri/resources/zenbook-duo-osd.qml" ]; then
+  echo "FAIL: KDE OSD QML asset is missing" >&2
+  exit 1
+fi
+
+if ! grep -Fq 'zenbook-duo-login-layout.sh' "${ROOT_DIR}/install-rust-runtime.sh" \
+  || ! grep -Fq 'Before=display-manager.service' "${ROOT_DIR}/install-rust-runtime.sh" \
+  || ! grep -Fq 'Environment=ZENBOOK_DUO_HOME=${TARGET_HOME}' "${ROOT_DIR}/install-rust-runtime.sh" \
+  || ! grep -Fq 'zenbook-duo-login-layout.service' "${ROOT_DIR}/uninstall.sh"; then
+  echo "FAIL: runtime installer should install the pre-login layout sync service" >&2
+  exit 1
+fi
 
 if ! grep -q 'Installed Rust runtime versions:' "${ROOT_DIR}/install-rust-runtime.sh"; then
   echo "FAIL: runtime installer should print installed runtime versions" >&2
@@ -399,7 +418,10 @@ expected = {
     "autoDualScreen": True,
     "syncBrightness": True,
     "theme": "system",
+    "customTheme": None,
     "dockNotifications": True,
+    "invertMicLed": False,
+    "hideTrayIcon": False,
 }
 for key, value in expected.items():
     if settings.get(key) != value:

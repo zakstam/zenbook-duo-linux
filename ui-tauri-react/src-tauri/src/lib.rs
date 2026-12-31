@@ -15,49 +15,66 @@ use tauri::{
 
 use commands::events::create_event_buffer;
 
+const TRAY_ID: &str = "zenbook-duo";
+static ALLOW_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // WebKitGTK's DMABUF renderer costs ~100 MB more RSS on Wayland while
+    // this mostly-static UI gains nothing from it; let users override it.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
     env_logger::init();
 
     let event_buffer = create_event_buffer();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if argv.iter().any(|arg| arg == "--start-minimized") {
                 return;
             }
 
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_main_window(app);
         }))
         .plugin(tauri_plugin_shell::init())
         .manage(event_buffer.clone())
         .setup(move |app| {
             let handle = app.handle().clone();
             let start_minimized = std::env::args().any(|arg| arg == "--start-minimized");
+            let settings = crate::commands::settings::load_settings_local();
+
+            // No tray and no window means nothing to reopen: don't linger hidden.
+            if start_minimized && settings.hide_tray_icon {
+                std::process::exit(0);
+            }
 
             // Build tray menu
             build_tray(&handle)?;
+            apply_tray_visibility(&handle, !settings.hide_tray_icon);
 
             // Start background watchers
             watchers::start_all_watchers(&handle, event_buffer.clone());
 
             if !start_minimized {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                show_main_window(&handle);
             }
 
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Minimize to tray on close instead of quitting
+            // Minimize to tray on close, unless the tray icon is hidden: then
+            // closing the window is how the user quits.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                if crate::commands::settings::load_settings_local().hide_tray_icon {
+                    ALLOW_EXIT.store(true, std::sync::atomic::Ordering::SeqCst);
+                } else {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -99,8 +116,50 @@ pub fn run() {
             commands::touchscreen::list_touchscreens,
             commands::touchscreen::set_touchscreen_enabled,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    // A tray app keeps running when its window is closed; only the tray Quit
+    // action (code Some) should end the process.
+    app.run(|_app, event| {
+        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() && !ALLOW_EXIT.load(std::sync::atomic::Ordering::SeqCst) {
+                api.prevent_exit();
+            }
+        }
+    });
+}
+
+pub(crate) fn apply_tray_visibility(app: &tauri::AppHandle, visible: bool) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_visible(visible);
+    }
+}
+
+/// Show the window, creating it on first use so a tray-only start does not
+/// load a hidden WebKit view (kept for the rest of the process afterwards).
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return;
+    }
+
+    let Some(config) = app.config().app.windows.first().cloned() else {
+        log::error!("No main window config found");
+        return;
+    };
+    match tauri::WebviewWindowBuilder::from_config(app, &config) {
+        Ok(builder) => match builder.build() {
+            Ok(window) => {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            Err(err) => log::error!("Failed to create main window: {err}"),
+        },
+        Err(err) => log::error!("Failed to prepare main window: {err}"),
+    }
 }
 
 fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
@@ -163,18 +222,13 @@ fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
         ],
     )?;
 
-    let tray_builder = TrayIconBuilder::new()
+    let tray_builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip("Zenbook Duo Control")
         .on_menu_event(move |app, event| {
             let id = event.id().as_ref();
             match id {
-                "show" => {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                }
+                "show" => show_main_window(app),
                 "quit" => {
                     app.exit(0);
                 }
@@ -216,11 +270,7 @@ fn build_tray(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> 
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                show_main_window(tray.app_handle());
             }
         })
         .build(app)?;

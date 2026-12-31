@@ -13,6 +13,7 @@
     "withGlobalTauri": false,
     "windows": [
       {
+        "create": false,
         "title": "Zenbook Duo Control",
         "width": 960,
         "height": 640,

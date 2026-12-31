@@ -28,6 +28,7 @@ check_installers() {
     "${ROOT_DIR}/setup-niri.sh" \
     "${ROOT_DIR}/setup-hyprland.sh" \
     "${ROOT_DIR}/uninstall.sh" \
+    "${ROOT_DIR}/zenbook-duo-login-layout.sh" \
     "${ROOT_DIR}/tests/install-stdin-test.sh"
 
   echo "==> Running installer smoke tests"

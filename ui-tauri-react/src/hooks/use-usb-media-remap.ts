@@ -114,7 +114,7 @@ export function useUsbMediaRemap(options: UseUsbMediaRemapOptions = {}) {
 
     const interval = setInterval(() => {
       void refreshRemapStatus();
-    }, 1500);
+    }, 5000);
 
     return () => clearInterval(interval);
   }, [connectionType]);

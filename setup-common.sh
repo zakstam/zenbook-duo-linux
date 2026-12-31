@@ -316,8 +316,11 @@ if settings_file.exists():
 data.setdefault("autoDualScreen", True)
 data.setdefault("syncBrightness", True)
 data.setdefault("theme", "system")
+data.setdefault("customTheme", None)
 data.setdefault("invertSensorRotation", False)
 data.setdefault("dockNotifications", True)
+data.setdefault("invertMicLed", False)
+data.setdefault("hideTrayIcon", False)
 
 data["defaultBacklight"] = default_backlight
 data["defaultScale"] = default_scale

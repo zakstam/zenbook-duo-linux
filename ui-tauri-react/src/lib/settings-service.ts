@@ -24,7 +24,7 @@ export async function saveSettingsDraft(
 ) {
   await settingsApi.saveSettings(draft);
   await refreshSettings(dispatch);
-  setTheme(await resolveThemeForPreference(draft.theme));
+  setTheme(await resolveThemeForPreference(draft.theme, draft.customTheme));
 }
 
 export async function autosavePersistedSetting<K extends keyof DuoSettings>(

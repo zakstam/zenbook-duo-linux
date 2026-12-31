@@ -44,10 +44,7 @@ pub(super) fn get_kde_display_layout() -> Result<DisplayLayout, String> {
             .get("pos")
             .and_then(|v| v.as_object())
             .ok_or_else(|| format!("Missing KDE position for {connector}"))?;
-        let rotation = output
-            .get("rotation")
-            .and_then(|v| v.as_str())
-            .unwrap_or("none");
+        let transform = kde_output_transform(&output);
         let scale = output.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0);
         let current_mode = output
             .get("currentMode")
@@ -80,12 +77,7 @@ pub(super) fn get_kde_display_layout() -> Result<DisplayLayout, String> {
             scale,
             x: pos.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
             y: pos.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-            transform: match rotation {
-                "right" => 90,
-                "left" => 270,
-                "inverted" => 180,
-                _ => 0,
-            },
+            transform,
             primary: output.get("priority").and_then(|v| v.as_i64()).unwrap_or(0) == 1,
             current_mode,
             available_modes,
@@ -95,6 +87,26 @@ pub(super) fn get_kde_display_layout() -> Result<DisplayLayout, String> {
     }
 
     Ok(DisplayLayout { displays })
+}
+
+/// KScreen's `rotation` field is a numeric enum (None=1, Left=2, Inverted=4,
+/// Right=8); older JSON used the names. Returns degrees clockwise.
+fn kde_output_transform(output: &serde_json::Value) -> u32 {
+    match output.get("rotation") {
+        Some(serde_json::Value::Number(value)) => match value.as_i64() {
+            Some(8) => 90,
+            Some(4) => 180,
+            Some(2) => 270,
+            _ => 0,
+        },
+        Some(serde_json::Value::String(rotation)) => match rotation.as_str() {
+            "right" => 90,
+            "inverted" => 180,
+            "left" => 270,
+            _ => 0,
+        },
+        _ => 0,
+    }
 }
 
 pub(super) fn apply_kde_display_layout(layout: &DisplayLayout) -> Result<(), String> {
@@ -108,7 +120,12 @@ pub(super) fn apply_kde_display_layout(layout: &DisplayLayout) -> Result<(), Str
         args.push(format!("output.{connector}.disable"));
     }
 
-    for display in &layout.displays {
+    let primary_index = layout
+        .displays
+        .iter()
+        .position(|display| display.primary)
+        .unwrap_or(0);
+    for (index, display) in layout.displays.iter().enumerate() {
         if display.refresh_policy == RefreshPolicy::Dynamic {
             return Err(format!(
                 "Dynamic refresh is not supported for {} on KDE",
@@ -140,9 +157,14 @@ pub(super) fn apply_kde_display_layout(layout: &DisplayLayout) -> Result<(), Str
             display.connector,
             display.scale.max(0.1)
         ));
-        if display.primary {
-            args.push(format!("output.{}.priority.1", display.connector));
-        }
+        let priority = if index == primary_index {
+            1
+        } else if index < primary_index {
+            index + 2
+        } else {
+            index + 1
+        };
+        args.push(format!("output.{}.priority.{priority}", display.connector));
     }
 
     run_command("kscreen-doctor", &args)
@@ -253,6 +275,19 @@ pub(super) fn set_kde_orientation(orientation: &Orientation) -> Result<(), Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_kscreen_numeric_and_named_rotations() {
+        let rotation = |value: serde_json::Value| {
+            kde_output_transform(&serde_json::json!({ "rotation": value }))
+        };
+        assert_eq!(rotation(serde_json::json!(1)), 0);
+        assert_eq!(rotation(serde_json::json!(2)), 270);
+        assert_eq!(rotation(serde_json::json!(4)), 180);
+        assert_eq!(rotation(serde_json::json!(8)), 90);
+        assert_eq!(rotation(serde_json::json!("right")), 90);
+        assert_eq!(rotation(serde_json::json!("left")), 270);
+    }
 
     #[test]
     fn missing_primary_geometry_is_an_error_for_secondary_positioning() {

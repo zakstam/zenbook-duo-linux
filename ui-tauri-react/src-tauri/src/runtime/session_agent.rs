@@ -8,6 +8,9 @@ use std::time::Duration;
 pub(crate) mod backlight_idle;
 pub(crate) mod brightness_sync;
 pub(crate) mod external_screens;
+pub(crate) mod kde_layout;
+pub(crate) mod kde_osd;
+pub(crate) mod kde_shortcuts;
 mod lying_flat;
 pub(crate) mod mic_mute;
 pub(crate) mod rotation;
@@ -219,7 +222,11 @@ pub(crate) fn dispatch_session_command(payload: SessionCommand) -> SessionRespon
             Ok(()) => SessionResponse::Ack,
             Err(message) => SessionResponse::Error { message },
         },
-        SessionCommand::OpenEmojiPicker => SessionResponse::Ack,
+        SessionCommand::OpenEmojiPicker => {
+            let user = env::var("USER").ok();
+            crate::usb_media_remap_helper::open_emoji_picker(user.as_deref());
+            SessionResponse::Ack
+        }
         SessionCommand::KeyboardBatteryWarning { level, critical } => {
             match crate::runtime::keyboard_battery::show_warning(level, critical) {
                 Ok(()) => SessionResponse::Ack,
@@ -230,11 +237,42 @@ pub(crate) fn dispatch_session_command(payload: SessionCommand) -> SessionRespon
             Ok(()) => SessionResponse::Ack,
             Err(message) => SessionResponse::Error { message },
         },
-        SessionCommand::CycleScreens { attached, scale } => {
-            match screen_cycle::cycle_screens(attached, scale, session::detect_backend_from_env()) {
-                Ok(()) => SessionResponse::Ack,
+        SessionCommand::ToggleSecondaryScreen { scale } => {
+            if brightness_sync::keyboard_attached_from_runtime() {
+                show_osd_feedback(
+                    "input-keyboard-symbolic",
+                    "Detach keyboard to toggle the second screen",
+                );
+                return SessionResponse::Ack;
+            }
+            match screen_cycle::toggle_secondary_screen(
+                scale,
+                session::detect_backend_from_env(),
+            ) {
+                Ok(enabled) => {
+                    show_osd_feedback(
+                        "video-display-symbolic",
+                        if enabled {
+                            "Second screen on"
+                        } else {
+                            "Second screen off"
+                        },
+                    );
+                    SessionResponse::Ack
+                }
                 Err(message) => SessionResponse::Error { message },
             }
+        }
+        SessionCommand::ShowTouchToast { enabled } => {
+            show_osd_feedback(
+                "input-touchscreen-symbolic",
+                if enabled {
+                    "Touchscreens on"
+                } else {
+                    "Touchscreens off"
+                },
+            );
+            SessionResponse::Ack
         }
     }
 }
@@ -489,10 +527,10 @@ fn apply_dock_layout_unrotated(
             layout
         };
         // The rules are for the panels; external screens stay as they are.
-        let layout = if backend == SessionBackend::Gnome {
-            external_screens::gnome_with_active_externals(layout)
-        } else {
-            layout
+        let layout = match backend {
+            SessionBackend::Gnome => external_screens::gnome_with_active_externals(layout),
+            SessionBackend::Kde => external_screens::kde_with_active_externals(layout),
+            _ => layout,
         };
         crate::hardware::display_layout::apply_display_layout(&layout)?;
     } else {
@@ -784,6 +822,21 @@ pub(crate) fn send_runtime_notification(
     urgent: bool,
 ) -> Result<(), String> {
     spawn_notify_send(title, message, urgent, false)
+}
+
+/// Short floating feedback for the screen key and the touchscreen key.
+pub(crate) fn show_osd_feedback(icon: &'static str, label: &str) {
+    let osd = crate::runtime::osd::Osd::new(icon, label);
+    if crate::runtime::osd::show_in_session(&osd) {
+        return;
+    }
+    if session::detect_backend_from_env() == SessionBackend::Kde {
+        match kde_osd::show_toast(label) {
+            Ok(()) => return,
+            Err(err) => session_agent_log_warn(format!("KDE toast unavailable: {err}")),
+        }
+    }
+    let _ = spawn_notify_send("Zenbook Duo", label, false, true);
 }
 
 /// Timeout for transient notifications, in milliseconds.

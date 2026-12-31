@@ -31,7 +31,7 @@ function DisplayNode({ data, selected }: NodeProps<Node<DisplayNodeData>>) {
   return (
     <div
       className={cn(
-        "h-full w-full rounded-xl border-2 bg-card/85 backdrop-blur-sm",
+        "h-full w-full rounded-xl border-2 bg-card/90",
         "shadow-sm shadow-black/5",
         data.primary
           ? "border-primary/60 bg-primary/5 shadow-md shadow-primary/10"
