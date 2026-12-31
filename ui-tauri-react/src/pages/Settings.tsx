@@ -47,7 +47,12 @@ export default function Settings() {
   const { setTheme } = useTheme();
   const [saving, setSaving] = useState(false);
   const [autosavingSwitch, setAutosavingSwitch] = useState<
-    Partial<Record<"startOnBootMinimized" | "invertSensorRotation" | "dockNotifications", boolean>>
+    Partial<
+      Record<
+        "startOnBootMinimized" | "invertSensorRotation" | "dockNotifications" | "invertMicLed",
+        boolean
+      >
+    >
   >({});
   const [localSettings, setLocalSettings] = useState<DuoSettings>(() =>
     createSettingsDraft(settings),
@@ -87,7 +92,11 @@ export default function Settings() {
   };
 
   const saveSwitchSetting = async (
-    key: "startOnBootMinimized" | "invertSensorRotation" | "dockNotifications",
+    key:
+      | "startOnBootMinimized"
+      | "invertSensorRotation"
+      | "dockNotifications"
+      | "invertMicLed",
     value: boolean,
     successMessage: string,
   ) => {
@@ -395,6 +404,25 @@ export default function Settings() {
                 )
               }
               disabled={autosavingSwitch.dockNotifications}
+            />
+          </SettingRow>
+
+          <div className="h-px bg-border/50" />
+
+          <SettingRow
+            label="Invert microphone LED"
+            description="Light the mic-mute LED while the microphone is on instead of muted"
+          >
+            <Switch
+              checked={localSettings.invertMicLed}
+              onCheckedChange={(checked) =>
+                void saveSwitchSetting(
+                  "invertMicLed",
+                  checked,
+                  checked ? "Microphone LED inverted" : "Microphone LED restored",
+                )
+              }
+              disabled={autosavingSwitch.invertMicLed}
             />
           </SettingRow>
         </div>

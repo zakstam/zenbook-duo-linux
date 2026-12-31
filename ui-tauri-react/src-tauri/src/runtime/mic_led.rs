@@ -14,9 +14,16 @@ static CACHED: AtomicU8 = AtomicU8::new(UNKNOWN);
 /// The keyboard lighting is off: the LED stays dark whatever the state.
 static DARK: AtomicBool = AtomicBool::new(false);
 
-/// What the LED shows now: lit for a muted microphone, unless dark.
+/// What the LED shows now: lit for a muted microphone, unless dark, or for an
+/// unmuted microphone when the user inverted the LED.
+fn led_lit(muted: bool, inverted: bool, dark: bool) -> bool {
+    let active = if inverted { !muted } else { muted };
+    active && !dark
+}
+
 fn shown(muted: bool) -> bool {
-    muted && !DARK.load(Ordering::Relaxed)
+    let inverted = crate::commands::settings::load_settings_local().invert_mic_led;
+    led_lit(muted, inverted, DARK.load(Ordering::Relaxed))
 }
 
 /// Right after connecting the keyboard ignores commands for a moment (seen in
@@ -36,6 +43,13 @@ pub(crate) fn cached_muted() -> Option<bool> {
 pub(crate) fn set_muted(muted: bool) -> Result<(), String> {
     CACHED.store(u8::from(muted), Ordering::Relaxed);
     crate::hardware::hid::set_mic_led(shown(muted))
+}
+
+/// Re-applies the LED after the invert setting changes.
+pub(crate) fn refresh() {
+    if let Some(muted) = cached_muted() {
+        let _ = crate::hardware::hid::set_mic_led(shown(muted));
+    }
 }
 
 /// The keyboard lighting went off (dark) or came back: the LED follows, and
@@ -66,4 +80,19 @@ pub(crate) fn restore_after_connect(link: &'static str) {
             Err(err) => format!("rust-daemon: failed to restore mic LED over {link}: {err}"),
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::led_lit;
+
+    #[test]
+    fn invert_lights_the_led_for_the_opposite_mic_state() {
+        assert!(led_lit(true, false, false));
+        assert!(!led_lit(false, false, false));
+        assert!(!led_lit(true, true, false));
+        assert!(led_lit(false, true, false));
+        assert!(!led_lit(false, true, true));
+        assert!(!led_lit(true, false, true));
+    }
 }

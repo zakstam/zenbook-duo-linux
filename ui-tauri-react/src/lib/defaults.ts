@@ -35,6 +35,7 @@ export const DEFAULT_DUO_SETTINGS: DuoSettings = {
   keyboardBacklightIdleSecs: 0,
   keyOverrides: {},
   dockNotifications: true,
+  invertMicLed: false,
 };
 
 export function withDuoSettingsDefaults(settings: Partial<DuoSettings>): DuoSettings {

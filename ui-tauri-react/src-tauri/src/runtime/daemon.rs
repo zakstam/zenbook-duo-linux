@@ -161,6 +161,8 @@ match payload {
         guard.settings = settings;
         guard.touch();
         persist_state(&guard);
+        drop(guard);
+        crate::runtime::mic_led::refresh();
         DaemonResponse::Ack
     }
     DaemonRequest::SetBacklight { level } => match hardware::hid::set_backlight(level) {

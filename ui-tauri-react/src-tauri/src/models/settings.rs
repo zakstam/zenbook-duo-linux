@@ -50,6 +50,9 @@ pub struct DuoSettings {
     /// Show a pop-up/notification when the keyboard is attached or detached.
     #[serde(default = "default_dock_notifications")]
     pub dock_notifications: bool,
+    /// Light the mic-mute LED while the microphone is on instead of muted.
+    #[serde(default)]
+    pub invert_mic_led: bool,
 }
 
 impl Default for DuoSettings {
@@ -70,6 +73,7 @@ impl Default for DuoSettings {
             keyboard_backlight_idle_secs: 0,
             key_overrides: Default::default(),
             dock_notifications: DEFAULT_DOCK_NOTIFICATIONS,
+            invert_mic_led: false,
         }
     }
 }
@@ -221,6 +225,7 @@ mod tests {
         assert_eq!(settings.theme, ThemePreference::System);
         assert_eq!(settings.custom_theme, None);
         assert_eq!(settings.dock_notifications, DEFAULT_DOCK_NOTIFICATIONS);
+        assert!(!settings.invert_mic_led);
     }
 
     #[test]

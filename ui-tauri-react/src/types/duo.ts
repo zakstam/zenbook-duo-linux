@@ -89,6 +89,8 @@ export interface DuoSettings {
   keyOverrides: Record<string, KeyOverride>;
   /** Pop-up/notification when the keyboard is attached or detached. */
   dockNotifications: boolean;
+  /** Light the mic-mute LED while the microphone is on instead of muted. */
+  invertMicLed: boolean;
 }
 
 /** A top-row key's replacement for its ASUS function; the plain F-key (Fn) never changes. */

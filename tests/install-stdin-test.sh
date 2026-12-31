@@ -420,6 +420,7 @@ expected = {
     "theme": "system",
     "customTheme": None,
     "dockNotifications": True,
+    "invertMicLed": False,
 }
 for key, value in expected.items():
     if settings.get(key) != value:
