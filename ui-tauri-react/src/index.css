@@ -137,10 +137,10 @@
 /* ─── Custom Utilities ─── */
 @layer utilities {
   .glass-card {
-    @apply bg-card/80 backdrop-blur-xl border border-border/60;
+    @apply bg-card/90 border border-border/60;
   }
   .glass-card-elevated {
-    @apply bg-card/90 backdrop-blur-xl border border-border/80 shadow-lg shadow-black/5;
+    @apply bg-card/95 border border-border/80 shadow-lg shadow-black/5;
   }
   .text-gradient {
     @apply bg-clip-text text-transparent bg-gradient-to-r from-primary to-primary/70;
@@ -166,11 +166,4 @@
   background: oklch(0.5 0 0 / 35%);
 }
 
-/* ─── Status Indicator Pulse ─── */
-@keyframes pulse-glow {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.5; }
-}
-.animate-pulse-glow {
-  animation: pulse-glow 2s ease-in-out infinite;
-}
+

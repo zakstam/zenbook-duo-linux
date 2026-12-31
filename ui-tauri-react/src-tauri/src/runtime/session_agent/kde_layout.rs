@@ -8,27 +8,21 @@ use crate::runtime::compositor;
 use crate::runtime::session_agent::session_agent_log_warn;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
-const FULL_CHECK_INTERVAL: Duration = Duration::from_secs(10);
+const FULL_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) async fn watch() -> Result<(), String> {
     let mut last_mtime = file_mtime();
-    let mut last_attached = super::brightness_sync::keyboard_attached_from_runtime();
     let mut last_full_check = Instant::now() - FULL_CHECK_INTERVAL;
 
     loop {
         tokio::time::sleep(CHECK_INTERVAL).await;
         let mtime = file_mtime();
-        let attached = super::brightness_sync::keyboard_attached_from_runtime();
-        if mtime == last_mtime
-            && attached == last_attached
-            && last_full_check.elapsed() < FULL_CHECK_INTERVAL
-        {
+        if mtime == last_mtime && last_full_check.elapsed() < FULL_CHECK_INTERVAL {
             continue;
         }
-        last_attached = attached;
         last_full_check = Instant::now();
 
-        let result = tokio::task::spawn_blocking(move || check_and_fix(attached))
+        let result = tokio::task::spawn_blocking(check_and_fix)
             .await
             .map_err(|e| e.to_string())
             .and_then(|result| result);
@@ -45,7 +39,7 @@ fn file_mtime() -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-fn check_and_fix(attached: bool) -> Result<(), String> {
+fn check_and_fix() -> Result<(), String> {
     let value = compositor::kscreen_json()?;
     let outputs = compositor::kde_outputs_from_value(&value)?;
     let find = |name: &str| {
@@ -103,6 +97,7 @@ fn check_and_fix(attached: bool) -> Result<(), String> {
     }
     session_agent_log_warn("KDE reset the Duo layout; re-applying the stacked panels");
     let scale = crate::commands::settings::load_settings_local().default_scale;
+    let attached = super::brightness_sync::keyboard_attached_from_runtime();
     super::apply_dock_layout_unrotated(attached, scale, None)?;
     super::apply_touch_mapping_best_effort(
         "KDE layout guard",

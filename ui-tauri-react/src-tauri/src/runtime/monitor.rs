@@ -10,24 +10,33 @@ use crate::runtime::logger;
 use crate::runtime::policy::PolicyAction;
 use crate::runtime::state::RuntimeState;
 
+const LAYOUT_PROBE_INTERVAL_TICKS: u64 = 5;
+
 pub fn start(state: Arc<RwLock<RuntimeState>>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
+        let mut ticks = 0u64;
         loop {
             interval.tick().await;
+            ticks += 1;
 
-            let mut next_status = crate::runtime::probe::current_status();
+            let mut next_status = crate::runtime::probe::current_status_without_layout();
             let session_connected = {
                 let guard = state.read().await;
                 guard.session_agent.connected
             };
             next_status.service_active = session_connected;
 
-            if let Some(layout) =
-                crate::runtime::daemon::session_display_layout_for_liveness(state.clone()).await
+            if ticks % LAYOUT_PROBE_INTERVAL_TICKS == 0
+                || ticks == 1
             {
-                crate::runtime::probe::apply_layout_to_status(&mut next_status, Some(&layout));
-                next_status.service_active = true;
+                if let Some(layout) =
+                    crate::runtime::daemon::session_display_layout_for_liveness(state.clone())
+                        .await
+                {
+                    crate::runtime::probe::apply_layout_to_status(&mut next_status, Some(&layout));
+                    next_status.service_active = true;
+                }
             }
 
             let mut guard = state.write().await;

@@ -68,10 +68,7 @@ export default function ThemeToggle() {
         <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
           <span
             aria-hidden
-            className={cn(
-              "size-1.5 rounded-full bg-primary shadow-[0_0_6px_currentColor] text-primary",
-              currentTheme === "system" && "animate-pulse-glow",
-            )}
+            className="size-1.5 rounded-full bg-primary shadow-[0_0_6px_currentColor] text-primary"
           />
           {currentLabel}
         </span>

@@ -362,14 +362,11 @@ function StatusDot({
 }) {
   return (
     <span className={cn("relative inline-flex", className)}>
-      {active && (
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-40" />
-      )}
       <span
         className={cn(
           "relative inline-block size-2 rounded-full",
           active
-            ? "bg-emerald-500"
+            ? "bg-emerald-500 shadow-[0_0_5px_1px] shadow-emerald-500/40"
             : error
               ? "bg-destructive"
               : "bg-muted-foreground/30"
