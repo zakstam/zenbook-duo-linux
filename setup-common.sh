@@ -316,6 +316,7 @@ if settings_file.exists():
 data.setdefault("autoDualScreen", True)
 data.setdefault("syncBrightness", True)
 data.setdefault("theme", "system")
+data.setdefault("customTheme", None)
 data.setdefault("invertSensorRotation", False)
 data.setdefault("dockNotifications", True)
 

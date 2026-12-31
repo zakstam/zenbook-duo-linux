@@ -14,6 +14,7 @@ import Setup from "@/pages/Setup";
 import { useTheme } from "next-themes";
 import {
   onNativeSystemThemeChanged,
+  applyCustomThemeToDocument,
   resolveThemeForPreference,
 } from "@/lib/theme";
 
@@ -44,8 +45,13 @@ export default function App() {
   useStoreInit();
   const loading = useStoreSelector((s) => s.loading);
   const themePreference = useStoreSelector((s) => s.settings.theme);
+  const customTheme = useStoreSelector((s) => s.settings.customTheme);
   const setupCompleted = useStoreSelector((s) => s.settings.setupCompleted);
   const { setTheme } = useTheme();
+
+  useEffect(() => {
+    applyCustomThemeToDocument(customTheme, themePreference === "custom");
+  }, [customTheme, themePreference]);
 
   useEffect(() => {
     if (loading) return;
@@ -54,7 +60,7 @@ export default function App() {
     let unlisten: (() => void) | undefined;
 
     async function applyThemePreference() {
-      const theme = await resolveThemeForPreference(themePreference);
+      const theme = await resolveThemeForPreference(themePreference, customTheme);
       if (!cancelled) {
         setTheme(theme);
       }
@@ -80,7 +86,7 @@ export default function App() {
       cancelled = true;
       unlisten?.();
     };
-  }, [setTheme, loading, themePreference]);
+  }, [setTheme, loading, themePreference, customTheme]);
 
   if (!loading && !setupCompleted) {
     return <Setup />;

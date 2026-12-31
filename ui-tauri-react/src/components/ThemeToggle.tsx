@@ -12,7 +12,7 @@ import { settingsApi } from "@/lib/tauri-adapters";
 import { normalizeThemePreference, resolveThemeForPreference } from "@/lib/theme";
 import type { ThemePreference } from "@/types/duo";
 import { cn } from "@/lib/utils";
-import { IconDeviceDesktop, IconMoon, IconSun } from "@tabler/icons-react";
+import { IconDeviceDesktop, IconMoon, IconPalette, IconSun } from "@tabler/icons-react";
 
 const themeOptions: Array<{
   value: ThemePreference;
@@ -22,6 +22,7 @@ const themeOptions: Array<{
   { value: "system", label: "System", icon: IconDeviceDesktop },
   { value: "light", label: "Light", icon: IconSun },
   { value: "dark", label: "Dark", icon: IconMoon },
+  { value: "custom", label: "Custom", icon: IconPalette },
 ];
 
 const SEGMENT_EASE = "cubic-bezier(0.32, 0.72, 0, 1)";
@@ -45,12 +46,12 @@ export default function ThemeToggle() {
     setSavingTheme(theme);
 
     try {
-      setTheme(await resolveThemeForPreference(theme));
+      setTheme(await resolveThemeForPreference(theme, settings.customTheme));
       await settingsApi.saveSettings({ ...settings, theme });
       await refreshSettings(dispatch);
     } catch (err) {
       console.error("Failed to save theme preference:", err);
-      setTheme(await resolveThemeForPreference(previousTheme));
+      setTheme(await resolveThemeForPreference(previousTheme, settings.customTheme));
       toast.error("Failed to save theme preference");
     } finally {
       setSavingTheme(null);
@@ -79,7 +80,7 @@ export default function ThemeToggle() {
       {/* Segmented control */}
       <div
         className={cn(
-          "relative grid grid-cols-3 rounded-xl p-1",
+          "relative grid grid-cols-4 rounded-xl p-1",
           "bg-muted/40 ring-1 ring-inset ring-border/50",
           "shadow-[inset_0_1px_2px_oklch(0_0_0/0.05)]",
         )}
@@ -87,7 +88,7 @@ export default function ThemeToggle() {
         {/* Halo glow following the pill */}
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-y-0 left-1 w-[calc((100%-0.5rem)/3)]"
+          className="pointer-events-none absolute inset-y-0 left-1 w-[calc((100%-0.5rem)/4)]"
           style={{
             transform: `translateX(${currentIndex * 100}%)`,
             transition: `transform 420ms ${SEGMENT_EASE}`,
@@ -100,7 +101,7 @@ export default function ThemeToggle() {
         <div
           aria-hidden
           className={cn(
-            "pointer-events-none absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/3)] rounded-lg",
+            "pointer-events-none absolute inset-y-1 left-1 w-[calc((100%-0.5rem)/4)] rounded-lg",
             "bg-card ring-1 ring-border/70",
             "shadow-[0_1px_2px_oklch(0_0_0/0.08),inset_0_1px_0_oklch(1_0_0/0.06)]",
           )}

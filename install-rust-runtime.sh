@@ -212,6 +212,9 @@ sudo install -m 0755 \
 sudo install -m 0755 \
   "${TAURI_DIR}/target/release/zenbook-duo-usb-remap-helper" \
   "${RUNTIME_INSTALL_DIR}/zenbook-duo-usb-remap-helper"
+sudo install -m 0644 \
+  "${TAURI_DIR}/resources/zenbook-duo-osd.qml" \
+  "${RUNTIME_INSTALL_DIR}/zenbook-duo-osd.qml"
 
 echo "Installed Rust runtime versions:"
 for binary in \

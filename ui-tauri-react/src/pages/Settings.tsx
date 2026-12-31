@@ -6,7 +6,8 @@ import {
   patchSettingsDraft,
   saveSettingsDraft,
 } from "@/lib/settings-service";
-import type { DuoSettings, ThemePreference } from "@/types/duo";
+import type { CustomTheme, DuoSettings, ThemePreference } from "@/types/duo";
+import { normalizeCustomTheme } from "@/lib/theme";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -24,6 +25,18 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { IconDeviceFloppy, IconKeyboard, IconPlayerPause, IconPlayerPlay, IconRotate } from "@tabler/icons-react";
+
+const CUSTOM_THEME_FIELDS: Array<{ key: keyof CustomTheme; label: string }> = [
+  { key: "background", label: "Background" },
+  { key: "surface", label: "Surface" },
+  { key: "foreground", label: "Text" },
+  { key: "muted", label: "Muted text" },
+  { key: "accent", label: "Accent" },
+  { key: "onAccent", label: "On accent" },
+  { key: "border", label: "Border" },
+  { key: "danger", label: "Danger" },
+  { key: "success", label: "Success" },
+];
 
 export default function Settings() {
   const connectionType = useStoreSelector((s) => s.status.connectionType);
@@ -65,6 +78,12 @@ export default function Settings() {
   const updateLocal = (key: keyof DuoSettings, value: unknown) => {
     setSettingsDirty(true);
     setLocalSettings((prev) => patchSettingsDraft(prev, key, value));
+  };
+
+  const customTheme = normalizeCustomTheme(localSettings.customTheme);
+
+  const updateCustomTheme = (key: keyof CustomTheme, value: string) => {
+    updateLocal("customTheme", { ...customTheme, [key]: value });
   };
 
   const saveSwitchSetting = async (
@@ -212,9 +231,35 @@ export default function Settings() {
                 <SelectItem value="system">System</SelectItem>
                 <SelectItem value="dark">Dark</SelectItem>
                 <SelectItem value="light">Light</SelectItem>
+                <SelectItem value="custom">Custom</SelectItem>
               </SelectContent>
             </Select>
           </SettingRow>
+
+          {localSettings.theme === "custom" && (
+            <SettingRow
+              label="Custom colours"
+              description="Used by the Control Panel and the KDE OSD"
+            >
+              <div className="grid w-full max-w-md grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+                {CUSTOM_THEME_FIELDS.map(({ key, label }) => (
+                  <label
+                    key={key}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                  >
+                    <span>{label}</span>
+                    <input
+                      type="color"
+                      value={customTheme[key]}
+                      onChange={(event) => updateCustomTheme(key, event.target.value)}
+                      aria-label={`${label} colour`}
+                      className="h-6 w-8 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                    />
+                  </label>
+                ))}
+              </div>
+            </SettingRow>
+          )}
 
           <div className="h-px bg-border/50" />
 

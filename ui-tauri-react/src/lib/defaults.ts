@@ -25,6 +25,7 @@ export const DEFAULT_DUO_SETTINGS: DuoSettings = {
   autoDualScreen: true,
   syncBrightness: true,
   theme: "system",
+  customTheme: null,
   usbMediaRemapEnabled: true,
   startOnBootMinimized: false,
   invertSensorRotation: false,
@@ -42,6 +43,7 @@ export function withDuoSettingsDefaults(settings: Partial<DuoSettings>): DuoSett
     ...settings,
     theme: normalizeThemePreference(settings.theme),
     invertSensorRotation: settings.invertSensorRotation ?? DEFAULT_DUO_SETTINGS.invertSensorRotation,
+    customTheme: settings.customTheme ?? DEFAULT_DUO_SETTINGS.customTheme,
     touchscreenDisabled: settings.touchscreenDisabled ?? DEFAULT_DUO_SETTINGS.touchscreenDisabled,
     savedDisplayLayout: settings.savedDisplayLayout ?? DEFAULT_DUO_SETTINGS.savedDisplayLayout,
     keyboardBacklightIdleSecs:

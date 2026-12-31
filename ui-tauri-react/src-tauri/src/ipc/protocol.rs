@@ -77,8 +77,10 @@ pub enum DaemonRequest {
         connector: String,
         enabled: bool,
     },
-    /// The lower-screen key: cycle which internal screens are on.
-    CycleScreens,
+    /// The ASUS key (F12): turn all touchscreens on or off.
+    ToggleTouchscreens,
+    /// The lower-screen key: toggle the secondary internal screen.
+    ToggleSecondaryScreen,
     /// Fn lock, shared by the USB remap helper and the Bluetooth hotkey
     /// watcher, which pick up a change within a second.
     SetFnLock {
@@ -196,9 +198,11 @@ pub enum SessionCommand {
         urgent: bool,
     },
     OpenEmojiPicker,
-    CycleScreens {
-        attached: bool,
+    ToggleSecondaryScreen {
         scale: f64,
+    },
+    ShowTouchToast {
+        enabled: bool,
     },
     /// Mic key + Up/Down: one step of the microphone volume.
     StepMicVolume {

@@ -232,6 +232,16 @@ for service_name in \
   fi
 done
 
+if ! grep -Fq 'resources/zenbook-duo-osd.qml' "${ROOT_DIR}/install-rust-runtime.sh"; then
+  echo "FAIL: runtime installer should install the KDE OSD QML asset" >&2
+  exit 1
+fi
+
+if [ ! -f "${ROOT_DIR}/ui-tauri-react/src-tauri/resources/zenbook-duo-osd.qml" ]; then
+  echo "FAIL: KDE OSD QML asset is missing" >&2
+  exit 1
+fi
+
 if ! grep -q 'Installed Rust runtime versions:' "${ROOT_DIR}/install-rust-runtime.sh"; then
   echo "FAIL: runtime installer should print installed runtime versions" >&2
   exit 1
@@ -399,6 +409,7 @@ expected = {
     "autoDualScreen": True,
     "syncBrightness": True,
     "theme": "system",
+    "customTheme": None,
     "dockNotifications": True,
 }
 for key, value in expected.items():

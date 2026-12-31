@@ -15,6 +15,16 @@ pub(crate) fn start_all() {
             log::warn!("session-agent microphone watcher failed: {err}");
         }
     });
+    if crate::runtime::session::detect_backend_from_env() == SessionBackend::Kde {
+        tokio::spawn(async {
+            if let Err(err) = crate::runtime::session_agent::kde_layout::watch().await {
+                log::warn!("session-agent KDE layout guard failed: {err}");
+            }
+        });
+        tokio::spawn(async {
+            crate::runtime::session_agent::kde_shortcuts::watch().await;
+        });
+    }
     if crate::runtime::session::detect_backend_from_env() == SessionBackend::Gnome {
         tokio::spawn(async {
             if let Err(err) = backlight_idle::watch().await {
