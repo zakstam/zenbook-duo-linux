@@ -8,6 +8,7 @@ RUNTIME_INSTALL_DIR="/usr/local/libexec/zenbook-duo"
 SYSTEM_SERVICE_NAME="zenbook-duo-rust-daemon.service"
 LIFECYCLE_SERVICE_NAME="zenbook-duo-rust-lifecycle.service"
 USER_SERVICE_NAME="zenbook-duo-session-agent.service"
+LOGIN_LAYOUT_SERVICE_NAME="zenbook-duo-login-layout.service"
 SYSTEM_SLEEP_HOOK_PATH="/usr/lib/systemd/system-sleep/zenbook-duo-rust-lifecycle"
 SYSTEM_SLEEP_HOOK_DIR="$(dirname "${SYSTEM_SLEEP_HOOK_PATH}")"
 
@@ -215,6 +216,9 @@ sudo install -m 0755 \
 sudo install -m 0644 \
   "${TAURI_DIR}/resources/zenbook-duo-osd.qml" \
   "${RUNTIME_INSTALL_DIR}/zenbook-duo-osd.qml"
+sudo install -m 0755 \
+  "${ROOT_DIR}/zenbook-duo-login-layout.sh" \
+  "${RUNTIME_INSTALL_DIR}/zenbook-duo-login-layout"
 
 echo "Installed Rust runtime versions:"
 for binary in \
@@ -283,6 +287,21 @@ Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
 WantedBy=default.target
 EOF
 
+cat <<EOF | sudo tee "/etc/systemd/system/${LOGIN_LAYOUT_SERVICE_NAME}" >/dev/null
+[Unit]
+Description=Zenbook Duo Login Screen Display Layout
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+Environment=ZENBOOK_DUO_HOME=${TARGET_HOME}
+ExecStart=${RUNTIME_INSTALL_DIR}/zenbook-duo-login-layout
+
+[Install]
+WantedBy=graphical.target
+EOF
+
 sudo mkdir -p "${SYSTEM_SLEEP_HOOK_DIR}"
 sudo rm -f "${SYSTEM_SLEEP_HOOK_PATH}"
 sudo ln -sfn "${RUNTIME_INSTALL_DIR}/zenbook-duo-lifecycle" "${SYSTEM_SLEEP_HOOK_PATH}"
@@ -292,6 +311,8 @@ sudo systemctl stop zenbook-duo.service 2>/dev/null || true
 sudo rm -f /usr/lib/systemd/system-sleep/duo
 
 run_system_systemctl daemon-reload
+run_system_systemctl enable "${LOGIN_LAYOUT_SERVICE_NAME}"
+run_system_systemctl restart "${LOGIN_LAYOUT_SERVICE_NAME}"
 run_system_systemctl enable "${SYSTEM_SERVICE_NAME}"
 run_system_systemctl enable "${LIFECYCLE_SERVICE_NAME}"
 run_system_systemctl restart "${SYSTEM_SERVICE_NAME}"

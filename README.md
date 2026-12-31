@@ -66,7 +66,7 @@ The stock kernel and firmware have bugs on this model that you must fix first. T
    This turns the boot console the right way up, avoids flicker and hangs, and makes brightness work. Do not add `xe.enable_dsb=0`, as it causes flicker on wake.
 3. **Auto-rotation firmware.** The stock `ish_ptl.bin` fails to load (`ISH loader: cmd 2 failed` in `dmesg`). Extract the ASUS-signed ISH firmware from ASUS's Windows "Intel Integrated Sensor Solution Driver" package and install it as `/usr/lib/firmware/intel/ish/ish_ptl.bin.zst`, keeping a backup of the original. Reboot. `accel_3d` should then appear under `/sys/bus/iio/devices/`. Firmware package updates put the broken file back, so re-apply it afterwards, or automate that with a package-manager hook.
 4. **KDE rotation.** Turn on **Settings → Flip sensor left/right** in the Control app. In System Settings → Display & Monitor, set Screen Rotation to **Manual** on both screens so KDE's own auto-rotate doesn't fight this one. The top screen showing "Rotated 180°" there is correct; leave it.
-5. **Upside-down login screen.** Once your session looks right, copy its display config to the login screen:
+5. **Login screen layout.** The installer enables `zenbook-duo-login-layout.service`, which copies your `~/.config/kwinoutputconfig.json` to the login manager (`plasmalogin` or `sddm`) before the greeter starts. If you change your layout and want the login screen to match immediately, start that service again or copy the file manually:
    ```bash
    sudo install -Dm644 -o sddm -g sddm ~/.config/kwinoutputconfig.json /var/lib/sddm/.config/kwinoutputconfig.json
    ```
