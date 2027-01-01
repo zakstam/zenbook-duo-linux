@@ -322,13 +322,13 @@ remap_default_output="$(bash --noprofile --norc -c '
   duo_prompt() { printf -v "$2" ""; }
 
   DEFAULT_BACKLIGHT=0
-  DEFAULT_SCALE=1.67
+  DEFAULT_SCALE=1.75
   USB_MEDIA_REMAP_ENABLED=false
   prompt_duo_defaults
   printf "%s\n" "${USB_MEDIA_REMAP_ENABLED}"
 
   DEFAULT_BACKLIGHT=0
-  DEFAULT_SCALE=1.67
+  DEFAULT_SCALE=1.75
   USB_MEDIA_REMAP_ENABLED=true
   prompt_duo_defaults
   printf "%s\n" "${USB_MEDIA_REMAP_ENABLED}"
@@ -411,7 +411,7 @@ from pathlib import Path
 settings = json.loads(Path(sys.argv[1]).read_text())
 expected = {
     "defaultBacklight": 0,
-    "defaultScale": 1.67,
+    "defaultScale": 1.75,
     "usbMediaRemapEnabled": True,
     "startOnBootMinimized": False,
     "setupCompleted": True,
@@ -509,10 +509,10 @@ saved_defaults_output="$(bash --noprofile --norc -c '
   source "'"${ROOT_DIR}"'/setup-common.sh"
   home="$(mktemp -d)"
   mkdir -p "${home}/.config/zenbook-duo"
-  echo "{\"defaultBacklight\": 2, \"defaultScale\": 1.6666666666666667, \"usbMediaRemapEnabled\": false}" \
+  echo "{\"defaultBacklight\": 2, \"defaultScale\": 1.75, \"usbMediaRemapEnabled\": false}" \
     > "${home}/.config/zenbook-duo/settings.json"
   TARGET_HOME="${home}"
-  DEFAULT_BACKLIGHT=0 DEFAULT_SCALE=1.67 USB_MEDIA_REMAP_ENABLED=true
+  DEFAULT_BACKLIGHT=0 DEFAULT_SCALE=1.75 USB_MEDIA_REMAP_ENABLED=true
   load_duo_saved_defaults
   printf "%s %s %s\n" "${DEFAULT_BACKLIGHT}" "${DEFAULT_SCALE}" "${USB_MEDIA_REMAP_ENABLED}"
   DEFAULT_BACKLIGHT=0 DEFAULT_SCALE=1.25 USB_MEDIA_REMAP_ENABLED=true DUO_GIVEN_SCALE=1
@@ -524,7 +524,7 @@ saved_defaults_output="$(bash --noprofile --norc -c '
   exit 1
 }
 
-if [[ "${saved_defaults_output}" != $'2 1.67 false\n2 1.25 false' ]]; then
+if [[ "${saved_defaults_output}" != $'2 1.75 false\n2 1.25 false' ]]; then
   echo "FAIL: a reinstall should default to the saved settings, unless given explicitly" >&2
   printf 'Got:\n%s\n' "${saved_defaults_output}" >&2
   exit 1

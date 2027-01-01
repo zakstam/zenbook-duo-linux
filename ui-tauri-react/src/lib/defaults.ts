@@ -21,7 +21,7 @@ export const DEFAULT_DUO_STATUS: DuoStatus = {
 
 export const DEFAULT_DUO_SETTINGS: DuoSettings = {
   defaultBacklight: 0,
-  defaultScale: 5 / 3,
+  defaultScale: 1.75,
   autoDualScreen: true,
   syncBrightness: true,
   theme: "system",

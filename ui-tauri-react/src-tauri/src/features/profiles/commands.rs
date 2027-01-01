@@ -14,7 +14,7 @@ fn profiles_path() -> PathBuf {
 
 fn load_profile_list() -> ProfileList {
     let path = profiles_path();
-    let mut list = fs::read_to_string(&path)
+    let list = fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str::<ProfileList>(&s).ok())
         .unwrap_or_else(|| ProfileList {
@@ -22,9 +22,6 @@ fn load_profile_list() -> ProfileList {
                 crate::commands::settings::load_settings_local().default_scale,
             ),
         });
-    for profile in &mut list.profiles {
-        crate::features::display_layout::scale::migrate_profile_scales(profile);
-    }
     list
 }
 
@@ -229,17 +226,17 @@ mod tests {
     }
 
     #[test]
-    fn scales_saved_as_1_66_or_1_75_load_as_five_thirds() {
+    fn arbitrary_scales_roundtrip_unchanged() {
         let _guard = crate::commands::settings::test_env_lock()
             .lock()
             .expect("profiles env lock");
         let _home = TestHome::new();
         let mut settings = crate::models::DuoSettings::default();
-        settings.default_scale = 1.66;
+        settings.default_scale = 1.67;
         crate::commands::settings::save_settings_local(settings).expect("save settings");
         assert_eq!(
             crate::commands::settings::load_settings_local().default_scale,
-            5.0 / 3.0
+            1.67
         );
 
         save_profile(Profile {
@@ -247,12 +244,12 @@ mod tests {
             bottom_scale: Some(1.66),
             ..test_profile("old")
         })
-        .expect("save old profile");
+        .expect("save custom profile");
         let old = list_profiles()
             .into_iter()
             .find(|p| p.id == "old")
-            .expect("old profile");
-        assert_eq!((old.scale, old.bottom_scale), (5.0 / 3.0, Some(5.0 / 3.0)));
+            .expect("custom profile");
+        assert_eq!((old.scale, old.bottom_scale), (1.75, Some(1.66)));
     }
 
     #[test]

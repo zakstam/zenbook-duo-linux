@@ -150,9 +150,7 @@ pub fn get_display_layout() -> Result<DisplayLayout, String> {
 }
 
 fn prepare_display_layout(layout: &DisplayLayout) -> DisplayLayout {
-    let mut layout = layout.clone();
-    crate::features::display_layout::scale::migrate_layout_scales(&mut layout);
-    normalize_display_layout(layout)
+    normalize_display_layout(layout.clone())
 }
 
 /// Apply a display layout through the selected compositor Adapter.
@@ -342,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_layout_migrates_retired_scale_before_stacking() {
+    fn prepare_layout_preserves_arbitrary_scale_when_stacking() {
         let mut layout = DisplayLayout {
             displays: vec![
                 test_display(PRIMARY_INTERNAL_CONNECTOR),
@@ -354,9 +352,9 @@ mod tests {
         }
 
         let prepared = prepare_display_layout(&layout);
-        assert!((prepared.displays[0].scale - 5.0 / 3.0).abs() < 1e-9);
-        assert!((prepared.displays[1].scale - 5.0 / 3.0).abs() < 1e-9);
-        assert_eq!(prepared.displays[1].y, 1080);
+        assert_eq!(prepared.displays[0].scale, 1.75);
+        assert_eq!(prepared.displays[1].scale, 1.75);
+        assert_eq!(prepared.displays[1].y, 1029);
     }
 
     #[test]

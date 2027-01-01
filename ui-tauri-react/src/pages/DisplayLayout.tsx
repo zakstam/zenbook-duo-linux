@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import DisplayCanvas from "@/components/DisplayCanvas";
+import { ScaleInput } from "@/components/ScaleInput";
 import {
   DYNAMIC_REFRESH_VALUE,
   applyAndPersistDisplayLayout,
@@ -10,7 +11,7 @@ import {
 import { useTouchscreens } from "@/hooks/use-touchscreens";
 import { MonitorNamesContext, displayLabel, useMonitorNames } from "@/lib/display-names";
 import { modesForResolution, refreshSelectValue } from "@/lib/display-layout";
-import { canonicalDisplayScale, displayScaleOptions, formatDisplayScale } from "@/shared/display-scales";
+import { formatDisplayScale } from "@/shared/display-scales";
 import type { DisplayLayout as LayoutType } from "@/types/duo";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -126,7 +127,7 @@ export default function DisplayLayout() {
               </div>
               <div className="flex items-center gap-4">
                 <span className="font-mono text-[12px] text-muted-foreground">
-                  {d.width}x{d.height} @ {formatRefreshRate(d.refreshRate)} | {d.scale}x | ({d.x}, {d.y})
+                  {d.width}x{d.height} @ {formatRefreshRate(d.refreshRate)} | {formatDisplayScale(d.scale)} | ({d.x}, {d.y})
                 </span>
                 {d.refreshPolicy === "dynamic" && (
                   <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
@@ -167,24 +168,13 @@ export default function DisplayLayout() {
                 <span className="ml-2 font-mono text-[11px] text-muted-foreground">{d.connector}</span>
               </Label>
               <div className="flex items-center gap-3">
-                <Select
-                  value={String(canonicalDisplayScale(d.scale))}
-                  onValueChange={(v) => {
-                    const scale = parseFloat(v);
-                    setLayout((current) => updateDisplayScale(current, d.connector, scale));
-                  }}
-                >
-                  <SelectTrigger className="w-40">
-                    <SelectValue placeholder="Scale" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {displayScaleOptions(d.scale).map((scale) => (
-                      <SelectItem key={scale} value={String(scale)}>
-                        {formatDisplayScale(scale)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <ScaleInput
+                  value={d.scale}
+                  label={`Scale for ${displayLabel(d.connector, names)}`}
+                  onChange={(scale) =>
+                    setLayout((current) => updateDisplayScale(current, d.connector, scale))
+                  }
+                />
 
                 <Select
                   value={refreshSelectValue(d)}

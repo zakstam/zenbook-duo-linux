@@ -16,7 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useUsbMediaRemap } from "@/hooks/use-usb-media-remap";
-import { canonicalDisplayScale, displayScaleOptions, formatDisplayScale } from "@/shared/display-scales";
+import { ScaleInput } from "@/components/ScaleInput";
 import {
   Select,
   SelectContent,
@@ -213,22 +213,12 @@ export default function Settings() {
           </>
           )}
 
-          <SettingRow label="Default Display Scale" description="Scale factor for newly connected displays">
-            <Select
-              value={String(canonicalDisplayScale(localSettings.defaultScale))}
-              onValueChange={(v) => updateLocal("defaultScale", parseFloat(v))}
-            >
-              <SelectTrigger className="w-48">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {displayScaleOptions(localSettings.defaultScale).map((scale) => (
-                  <SelectItem key={scale} value={String(scale)}>
-                    {formatDisplayScale(scale)} ({Math.round(scale * 100)}%)
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <SettingRow label="Default Display Scale" description="Scale factor for newly connected displays (0.5–4.0, any value)">
+            <ScaleInput
+              value={localSettings.defaultScale}
+              label="Default display scale"
+              onChange={(scale) => updateLocal("defaultScale", scale)}
+            />
           </SettingRow>
 
           <div className="h-px bg-border/50" />

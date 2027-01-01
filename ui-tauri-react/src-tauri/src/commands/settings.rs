@@ -107,7 +107,6 @@ pub fn load_settings_local() -> DuoSettings {
         }
     }
 
-    crate::features::display_layout::scale::migrate_settings_scales(&mut settings);
     settings.battery_charge_low = clamp_battery_charge_low(settings.battery_charge_low);
     settings.battery_charge_hold = clamp_battery_charge_hold(settings.battery_charge_hold);
     settings.battery_charge_limited = false;
