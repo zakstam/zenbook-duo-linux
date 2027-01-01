@@ -34,13 +34,28 @@ fn brightness_sync_enabled() -> bool {
 }
 
 pub(super) fn keyboard_attached_from_runtime() -> bool {
-    let Ok(raw) = fs::read_to_string(paths::state_file_path()) else {
-        return false;
-    };
-    let Ok(state) = serde_json::from_str::<RuntimeState>(&raw) else {
-        return false;
-    };
-    state.status.keyboard_attached
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+
+    static CACHE: OnceLock<Mutex<Option<(Option<SystemTime>, u64, bool)>>> = OnceLock::new();
+    let path = paths::state_file_path();
+    let metadata = fs::metadata(&path).ok();
+    let modified = metadata.as_ref().and_then(|meta| meta.modified().ok());
+    let len = metadata.map(|meta| meta.len()).unwrap_or(0);
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_modified, cached_len, attached)) = *guard {
+        if cached_modified == modified && cached_len == len {
+            return attached;
+        }
+    }
+    let attached = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<RuntimeState>(&raw).ok())
+        .map(|state| state.status.keyboard_attached)
+        .unwrap_or(false);
+    *guard = Some((modified, len, attached));
+    attached
 }
 
 /// Gives the bottom panel the top panel's brightness (as a percentage of each

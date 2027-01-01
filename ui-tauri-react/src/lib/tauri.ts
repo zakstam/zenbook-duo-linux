@@ -57,6 +57,7 @@ export const loadSettings = () => invoke<DuoSettings>("load_settings");
 export const saveSettings = (settings: DuoSettings) =>
   invoke<void>("save_settings", { settings });
 export const getSystemTheme = () => invoke<ThemePreference | null>("get_system_theme");
+export const notifyUiReady = () => invoke<void>("ui_ready");
 export const updateSettings = async (
   updater: (settings: DuoSettings) => DuoSettings | void | Promise<DuoSettings | void>,
 ) => {

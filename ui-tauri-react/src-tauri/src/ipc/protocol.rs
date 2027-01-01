@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::usb_media_remap::UsbMediaRemapStatus;
 use crate::models::{
-    DaemonVersionInfo, DisplayLayout, DuoSettings, DuoStatus, HardwareEvent, Orientation,
+    BatteryMode, DaemonVersionInfo, DisplayLayout, DuoSettings, DuoStatus, HardwareEvent,
+    Orientation, PowerMode, PowerStatus,
 };
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -43,6 +44,15 @@ pub enum DaemonRequest {
     SaveSettings {
         settings: DuoSettings,
     },
+    GetPowerStatus,
+    CyclePowerMode,
+    SetPowerMode {
+        mode: PowerMode,
+    },
+    CycleBatteryMode,
+    SetBatteryMode {
+        mode: BatteryMode,
+    },
     SetBacklight {
         level: u8,
     },
@@ -77,8 +87,10 @@ pub enum DaemonRequest {
         connector: String,
         enabled: bool,
     },
-    /// The lower-screen key: cycle which internal screens are on.
-    CycleScreens,
+    /// The ASUS key (F12): turn all touchscreens on or off.
+    ToggleTouchscreens,
+    /// The lower-screen key: toggle the secondary internal screen.
+    ToggleSecondaryScreen,
     /// Fn lock, shared by the USB remap helper and the Bluetooth hotkey
     /// watcher, which pick up a change within a second.
     SetFnLock {
@@ -117,6 +129,9 @@ pub enum DaemonResponse {
     },
     Settings {
         settings: DuoSettings,
+    },
+    PowerStatus {
+        status: PowerStatus,
     },
     UsbMediaRemapStatus {
         status: UsbMediaRemapStatus,
@@ -196,9 +211,15 @@ pub enum SessionCommand {
         urgent: bool,
     },
     OpenEmojiPicker,
-    CycleScreens {
-        attached: bool,
+    ToggleSecondaryScreen {
         scale: f64,
+    },
+    ShowTouchToast {
+        enabled: bool,
+    },
+    /// A floating power/battery-limit message shown by the session agent.
+    ShowPowerToast {
+        label: String,
     },
     /// Mic key + Up/Down: one step of the microphone volume.
     StepMicVolume {

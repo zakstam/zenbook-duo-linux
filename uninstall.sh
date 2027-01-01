@@ -109,6 +109,7 @@ sudo rm -f /etc/systemd/system/zenbook-duo-rust-daemon.service
 sudo rm -f /etc/systemd/system/zenbook-duo-rust-lifecycle.service
 sudo rm -f /etc/systemd/user/zenbook-duo-user.service
 sudo rm -f /etc/systemd/user/zenbook-duo-session-agent.service
+sudo rm -f /etc/systemd/system/zenbook-duo-login-layout.service
 sudo rm -f /usr/lib/systemd/system-sleep/duo
 sudo rm -f /usr/lib/systemd/system-sleep/zenbook-duo-rust-lifecycle
 

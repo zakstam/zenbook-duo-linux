@@ -6,7 +6,8 @@ import {
   patchSettingsDraft,
   saveSettingsDraft,
 } from "@/lib/settings-service";
-import type { DuoSettings, ThemePreference } from "@/types/duo";
+import type { CustomTheme, DuoSettings, ThemePreference } from "@/types/duo";
+import { normalizeCustomTheme } from "@/lib/theme";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -15,7 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { useUsbMediaRemap } from "@/hooks/use-usb-media-remap";
-import { canonicalDisplayScale, displayScaleOptions, formatDisplayScale } from "@/shared/display-scales";
+import { ScaleInput } from "@/components/ScaleInput";
 import {
   Select,
   SelectContent,
@@ -23,7 +24,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { IconDeviceFloppy, IconKeyboard, IconPlayerPause, IconPlayerPlay, IconRotate } from "@tabler/icons-react";
+import { IconBattery, IconDeviceFloppy, IconKeyboard, IconPlayerPause, IconPlayerPlay, IconRotate } from "@tabler/icons-react";
+
+const CUSTOM_THEME_FIELDS: Array<{ key: keyof CustomTheme; label: string }> = [
+  { key: "background", label: "Background" },
+  { key: "surface", label: "Surface" },
+  { key: "foreground", label: "Text" },
+  { key: "muted", label: "Muted text" },
+  { key: "accent", label: "Accent" },
+  { key: "onAccent", label: "On accent" },
+  { key: "border", label: "Border" },
+  { key: "danger", label: "Danger" },
+  { key: "success", label: "Success" },
+];
 
 export default function Settings() {
   const connectionType = useStoreSelector((s) => s.status.connectionType);
@@ -34,7 +47,16 @@ export default function Settings() {
   const { setTheme } = useTheme();
   const [saving, setSaving] = useState(false);
   const [autosavingSwitch, setAutosavingSwitch] = useState<
-    Partial<Record<"startOnBootMinimized" | "invertSensorRotation" | "dockNotifications", boolean>>
+    Partial<
+      Record<
+        | "startOnBootMinimized"
+        | "invertSensorRotation"
+        | "dockNotifications"
+        | "invertMicLed"
+        | "hideTrayIcon",
+        boolean
+      >
+    >
   >({});
   const [localSettings, setLocalSettings] = useState<DuoSettings>(() =>
     createSettingsDraft(settings),
@@ -67,8 +89,19 @@ export default function Settings() {
     setLocalSettings((prev) => patchSettingsDraft(prev, key, value));
   };
 
+  const customTheme = normalizeCustomTheme(localSettings.customTheme);
+
+  const updateCustomTheme = (key: keyof CustomTheme, value: string) => {
+    updateLocal("customTheme", { ...customTheme, [key]: value });
+  };
+
   const saveSwitchSetting = async (
-    key: "startOnBootMinimized" | "invertSensorRotation" | "dockNotifications",
+    key:
+      | "startOnBootMinimized"
+      | "invertSensorRotation"
+      | "dockNotifications"
+      | "invertMicLed"
+      | "hideTrayIcon",
     value: boolean,
     successMessage: string,
   ) => {
@@ -180,22 +213,12 @@ export default function Settings() {
           </>
           )}
 
-          <SettingRow label="Default Display Scale" description="Scale factor for newly connected displays">
-            <Select
-              value={String(canonicalDisplayScale(localSettings.defaultScale))}
-              onValueChange={(v) => updateLocal("defaultScale", parseFloat(v))}
-            >
-              <SelectTrigger className="w-48">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {displayScaleOptions(localSettings.defaultScale).map((scale) => (
-                  <SelectItem key={scale} value={String(scale)}>
-                    {formatDisplayScale(scale)} ({Math.round(scale * 100)}%)
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <SettingRow label="Default Display Scale" description="Scale factor for newly connected displays (0.5–4.0, any value)">
+            <ScaleInput
+              value={localSettings.defaultScale}
+              label="Default display scale"
+              onChange={(scale) => updateLocal("defaultScale", scale)}
+            />
           </SettingRow>
 
           <div className="h-px bg-border/50" />
@@ -212,9 +235,35 @@ export default function Settings() {
                 <SelectItem value="system">System</SelectItem>
                 <SelectItem value="dark">Dark</SelectItem>
                 <SelectItem value="light">Light</SelectItem>
+                <SelectItem value="custom">Custom</SelectItem>
               </SelectContent>
             </Select>
           </SettingRow>
+
+          {localSettings.theme === "custom" && (
+            <SettingRow
+              label="Custom colours"
+              description="Used by the Control Panel and the KDE OSD"
+            >
+              <div className="grid w-full max-w-md grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+                {CUSTOM_THEME_FIELDS.map(({ key, label }) => (
+                  <label
+                    key={key}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+                  >
+                    <span>{label}</span>
+                    <input
+                      type="color"
+                      value={customTheme[key]}
+                      onChange={(event) => updateCustomTheme(key, event.target.value)}
+                      aria-label={`${label} colour`}
+                      className="h-6 w-8 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                    />
+                  </label>
+                ))}
+              </div>
+            </SettingRow>
+          )}
 
           <div className="h-px bg-border/50" />
 
@@ -234,7 +283,67 @@ export default function Settings() {
               disabled={autosavingSwitch.startOnBootMinimized}
             />
           </SettingRow>
+
+          <div className="h-px bg-border/50" />
+
+          <SettingRow
+            label="Hide tray icon"
+            description="Run without a tray icon; starting minimized does nothing and closing the app quits it"
+          >
+            <Switch
+              checked={localSettings.hideTrayIcon}
+              onCheckedChange={(checked) =>
+                void saveSwitchSetting(
+                  "hideTrayIcon",
+                  checked,
+                  checked ? "Tray icon hidden" : "Tray icon shown",
+                )
+              }
+              disabled={autosavingSwitch.hideTrayIcon}
+            />
+          </SettingRow>
         </div>
+      </div>
+
+      <div className="mt-5 glass-card rounded-xl p-5">
+        <div className="mb-5 flex items-center gap-2.5">
+          <div className="flex size-7 items-center justify-center rounded-lg bg-amber-500/10 text-amber-600 dark:bg-amber-400/10 dark:text-amber-300">
+            <IconBattery className="size-3.5" stroke={1.75} />
+          </div>
+          <h3 className="text-[13px] font-semibold text-foreground">
+            Power
+          </h3>
+        </div>
+
+        <SettingRow
+          label="Long-session battery limit"
+          description="Used by the Long session battery mode (Shift+Super+B on KDE); minimum 70%"
+        >
+          <Select
+            value={String(localSettings.batteryChargeLow)}
+            onValueChange={(v) => updateLocal("batteryChargeLow", parseInt(v, 10))}
+          >
+            <SelectTrigger className="w-48">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Array.from(new Set([70, 75, 80, 85, 90, 95, localSettings.batteryChargeLow]))
+                .sort((a, b) => a - b)
+                .map((value) => (
+                  <SelectItem key={value} value={String(value)}>
+                    {value}%
+                  </SelectItem>
+                ))}
+            </SelectContent>
+          </Select>
+        </SettingRow>
+
+        <p className="mt-4 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+          On KDE, Shift+Super+B opens the battery OSD: Normal (100%), AC only (hold at the current
+          level), and Long session (the limit above). Shift+Super+P cycles Eco → Equilibrated →
+          Supremacy → RAW; RAW needs AC and at least 40% battery and falls back to Supremacy when
+          AC is unplugged or the battery drops below 30%.
+        </p>
       </div>
 
       <div className="mt-5 glass-card rounded-xl p-5">
@@ -350,6 +459,25 @@ export default function Settings() {
                 )
               }
               disabled={autosavingSwitch.dockNotifications}
+            />
+          </SettingRow>
+
+          <div className="h-px bg-border/50" />
+
+          <SettingRow
+            label="Invert microphone LED"
+            description="Light the mic-mute LED while the microphone is on instead of muted"
+          >
+            <Switch
+              checked={localSettings.invertMicLed}
+              onCheckedChange={(checked) =>
+                void saveSwitchSetting(
+                  "invertMicLed",
+                  checked,
+                  checked ? "Microphone LED inverted" : "Microphone LED restored",
+                )
+              }
+              disabled={autosavingSwitch.invertMicLed}
             />
           </SettingRow>
         </div>

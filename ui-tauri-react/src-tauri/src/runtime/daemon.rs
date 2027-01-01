@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-mod session_bridge;
+pub(crate) mod session_bridge;
 mod notification_sink;
 pub(crate) use notification_sink::notify_runtime_error;
 use notification_sink::NotificationSink;
@@ -45,6 +45,7 @@ pub async fn run() -> Result<(), String> {
     crate::runtime::monitor::start(state.clone());
     crate::runtime::logind::start(state.clone());
     crate::runtime::keyboard_battery::start(state.clone());
+    crate::runtime::power::start(state.clone());
 
     loop {
         let (stream, _) = listener
@@ -155,13 +156,52 @@ match payload {
     DaemonRequest::UsbMediaRemapStatus => DaemonResponse::UsbMediaRemapStatus {
         status: commands::usb_media_remap::get_status(),
     },
-    DaemonRequest::SaveSettings { settings } => {
-        let mut guard = state.write().await;
-        crate::runtime::key_overrides::publish(&settings.key_overrides);
-        guard.settings = settings;
-        guard.touch();
-        persist_state(&guard);
+    DaemonRequest::SaveSettings { mut settings } => {
+        let lock = crate::runtime::power::lock_power().await;
+        let applied = {
+            let mut guard = state.write().await;
+            crate::runtime::power::merge_saved_preferences(&guard.settings, &mut settings);
+            crate::runtime::key_overrides::publish(&settings.key_overrides);
+            guard.settings = settings;
+            guard.touch();
+            save_user_settings(&guard);
+            persist_state(&guard);
+            let snapshot = guard.settings.clone();
+            drop(guard);
+            crate::runtime::power::apply_settings(&snapshot)
+        };
+        drop(lock);
+        if let Err(err) = applied {
+            log::warn!("power apply failed after settings save: {err}");
+        }
+        crate::runtime::mic_led::refresh();
         DaemonResponse::Ack
+    }
+    DaemonRequest::GetPowerStatus => {
+        let status = crate::runtime::power::get_status(&state).await;
+        DaemonResponse::PowerStatus { status }
+    }
+    DaemonRequest::CyclePowerMode => match crate::runtime::power::cycle_mode(&state).await {
+        Ok(status) => DaemonResponse::PowerStatus { status },
+        Err(message) => DaemonResponse::Error { message },
+    },
+    DaemonRequest::SetPowerMode { mode } => {
+        match crate::runtime::power::set_mode(&state, mode).await {
+            Ok(status) => DaemonResponse::PowerStatus { status },
+            Err(message) => DaemonResponse::Error { message },
+        }
+    }
+    DaemonRequest::CycleBatteryMode => {
+        match crate::runtime::power::cycle_battery_mode(&state).await {
+            Ok(status) => DaemonResponse::PowerStatus { status },
+            Err(message) => DaemonResponse::Error { message },
+        }
+    }
+    DaemonRequest::SetBatteryMode { mode } => {
+        match crate::runtime::power::set_battery_mode(&state, mode).await {
+            Ok(status) => DaemonResponse::PowerStatus { status },
+            Err(message) => DaemonResponse::Error { message },
+        }
     }
     DaemonRequest::SetBacklight { level } => match hardware::hid::set_backlight(level) {
         Ok(()) => {
@@ -234,26 +274,25 @@ match payload {
             Err(message) => DaemonResponse::Error { message },
         }
     }
-    DaemonRequest::CycleScreens => {
-        // Same scale as the attach/detach layouts, so the cycle never rescales.
-        let (attached, scale, backend) = {
+    DaemonRequest::ToggleSecondaryScreen => {
+        // Same scale as the attach/detach layouts, so the toggle never rescales.
+        let (scale, backend) = {
             let guard = state.read().await;
-            (
-                matches!(guard.status.connection_type, crate::models::ConnectionType::Usb),
-                guard.settings.default_scale,
-                guard.session_agent.backend,
-            )
+            (guard.settings.default_scale, guard.session_agent.backend)
         };
-        // The screen cycle is GNOME's; elsewhere the key does nothing unless
-        // it is set to something in Function Keys.
-        if backend != Some(SessionBackend::Gnome) {
+        // Elsewhere the key does nothing unless it is set to something in
+        // Function Keys.
+        if !matches!(backend, Some(SessionBackend::Gnome) | Some(SessionBackend::Kde)) {
             let _ = logger::append_line(format!(
-                "rust-daemon: screen key ignored, the screen cycle is GNOME-only (desktop {backend:?})"
+                "rust-daemon: screen key ignored, the screen toggle is GNOME/KDE only (desktop {backend:?})"
             ));
             return DaemonResponse::Ack;
         }
-        match forward_session_command(&state, SessionCommand::CycleScreens { attached, scale })
-            .await
+        match forward_session_command(
+            &state,
+            SessionCommand::ToggleSecondaryScreen { scale },
+        )
+        .await
         {
             Ok(()) => DaemonResponse::Ack,
             Err(message) => DaemonResponse::Error { message },
@@ -331,7 +370,19 @@ match payload {
         match devices.iter().find(|d| d.connector == connector) {
             Some(dev) => {
                 match hardware::touchscreen::set_touchscreen_enabled(&dev.i2c_id, enabled) {
-                    Ok(()) => DaemonResponse::Ack,
+                    Ok(()) => {
+                        let mut guard = state.write().await;
+                        let disabled = &mut guard.settings.touchscreen_disabled;
+                        if enabled {
+                            disabled.retain(|c| c != &connector);
+                        } else if !disabled.contains(&connector) {
+                            disabled.push(connector);
+                        }
+                        guard.touch();
+                        save_user_settings(&guard);
+                        persist_state(&guard);
+                        DaemonResponse::Ack
+                    }
                     Err(message) => DaemonResponse::Error { message },
                 }
             }
@@ -340,7 +391,61 @@ match payload {
             },
         }
     }
+    DaemonRequest::ToggleTouchscreens => match toggle_touchscreens(&state).await {
+        Ok(()) => DaemonResponse::Ack,
+        Err(message) => DaemonResponse::Error { message },
+    },
 }
+}
+
+pub(super) fn save_user_settings(state: &RuntimeState) {
+    if let Err(err) = crate::commands::settings::save_settings_local(state.settings.clone()) {
+        log::warn!("failed to save user settings: {err}");
+        let _ = logger::append_line(format!("rust-daemon: failed to save settings: {err}"));
+    }
+}
+
+/// The ASUS key: turn every touchscreen off when any is on, else all on.
+async fn toggle_touchscreens(state: &Arc<RwLock<RuntimeState>>) -> Result<(), String> {
+    let devices = hardware::touchscreen::list_touchscreens();
+    if devices.is_empty() {
+        return Err("No touchscreen found".into());
+    }
+    let enable = !devices.iter().any(|device| device.enabled);
+    let mut first_error = None;
+    for device in &devices {
+        if device.enabled == enable {
+            continue;
+        }
+        if let Err(err) =
+            hardware::touchscreen::set_touchscreen_enabled(&device.i2c_id, enable)
+        {
+            log::warn!("failed to toggle touchscreen {}: {err}", device.connector);
+            first_error.get_or_insert(err);
+        }
+    }
+    let disabled: Vec<String> = hardware::touchscreen::list_touchscreens()
+        .into_iter()
+        .filter(|device| !device.enabled)
+        .map(|device| device.connector)
+        .collect();
+    {
+        let mut guard = state.write().await;
+        guard.settings.touchscreen_disabled = disabled.clone();
+        guard.touch();
+        save_user_settings(&guard);
+        persist_state(&guard);
+        let _ = logger::append_line(format!(
+            "rust-daemon: touchscreens toggled {} (disabled: {})",
+            if enable { "on" } else { "off" },
+            disabled.join(", ")
+        ));
+    }
+    let _ = forward_session_command(state, SessionCommand::ShowTouchToast { enabled: enable }).await;
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 fn ensure_parent(path: &Path) -> io::Result<()> {
@@ -358,7 +463,7 @@ fn remove_stale_socket(path: &Path) {
     }
 }
 
-fn persist_state(state: &RuntimeState) {
+pub(super) fn persist_state(state: &RuntimeState) {
     if let Err(err) = state.save() {
         log::warn!("failed to persist runtime state: {err}");
         let _ = logger::append_line(format!("rust-daemon: failed to persist state: {err}"));
@@ -1198,7 +1303,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn screen_key_does_nothing_off_gnome() {
+    async fn screen_key_does_nothing_off_gnome_and_kde() {
         let state = Arc::new(RwLock::new(RuntimeState::default()));
         {
             let mut guard = state.write().await;
@@ -1207,7 +1312,7 @@ mod tests {
         }
         // No session socket: forwarding would fail, so an Ack means it was skipped.
         assert!(matches!(
-            dispatch_request(DaemonRequest::CycleScreens, state).await,
+            dispatch_request(DaemonRequest::ToggleSecondaryScreen, state).await,
             DaemonResponse::Ack
         ));
     }

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStoreInit, useStoreSelector } from "@/lib/store";
+import { notifyUiReady } from "@/lib/tauri";
 import Sidebar from "@/components/Sidebar";
 import TitleBar from "@/components/TitleBar";
 import Status from "@/pages/Status";
@@ -14,6 +15,7 @@ import Setup from "@/pages/Setup";
 import { useTheme } from "next-themes";
 import {
   onNativeSystemThemeChanged,
+  applyCustomThemeToDocument,
   resolveThemeForPreference,
 } from "@/lib/theme";
 
@@ -44,8 +46,14 @@ export default function App() {
   useStoreInit();
   const loading = useStoreSelector((s) => s.loading);
   const themePreference = useStoreSelector((s) => s.settings.theme);
+  const customTheme = useStoreSelector((s) => s.settings.customTheme);
   const setupCompleted = useStoreSelector((s) => s.settings.setupCompleted);
   const { setTheme } = useTheme();
+  const uiReadySent = useRef(false);
+
+  useLayoutEffect(() => {
+    applyCustomThemeToDocument(customTheme, themePreference === "custom");
+  }, [customTheme, themePreference]);
 
   useEffect(() => {
     if (loading) return;
@@ -54,9 +62,17 @@ export default function App() {
     let unlisten: (() => void) | undefined;
 
     async function applyThemePreference() {
-      const theme = await resolveThemeForPreference(themePreference);
-      if (!cancelled) {
-        setTheme(theme);
+      const theme = await resolveThemeForPreference(themePreference, customTheme);
+      if (cancelled) return;
+      setTheme(theme);
+      if (theme === "light" || theme === "dark") {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+      }
+      if (!uiReadySent.current) {
+        uiReadySent.current = true;
+        void notifyUiReady().catch((err) => {
+          console.warn("Failed to notify UI ready:", err);
+        });
       }
     }
 
@@ -80,7 +96,7 @@ export default function App() {
       cancelled = true;
       unlisten?.();
     };
-  }, [setTheme, loading, themePreference]);
+  }, [setTheme, loading, themePreference, customTheme]);
 
   if (!loading && !setupCompleted) {
     return <Setup />;

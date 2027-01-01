@@ -1,23 +1,52 @@
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use crate::hardware::{display_layout, sysfs};
 use crate::models::{ConnectionType, DisplayLayout, DuoStatus, Orientation};
 use crate::runtime::host::{CommandRunner, ProcessCommandRunner};
 
+const RADIO_CACHE_TTL: Duration = Duration::from_secs(5);
+
 pub fn current_status() -> DuoStatus {
-    let mut status = sysfs::get_full_status();
-    let connection_type = sysfs::detect_connection_type();
-    status.keyboard_attached = keyboard_attached(&connection_type);
-    status.connection_type = connection_type;
-    let host = ProcessCommandRunner;
-    status.wifi_enabled = wifi_enabled_with(&host);
-    status.bluetooth_enabled = bluetooth_enabled_with(&host);
-    status.fn_lock = crate::usb_media_remap_helper::load_fn_lock();
-    status.keyboard_battery = crate::runtime::keyboard_battery::cached_level();
-    status.mic_muted = crate::runtime::mic_led::cached_muted();
+    let mut status = current_status_without_layout();
     apply_layout_to_status(
         &mut status,
         display_layout::get_display_layout().ok().as_ref(),
     );
     status
+}
+
+/// Status without asking the compositor for the display layout: the monitor
+/// loop gets that through the session agent instead, avoiding duplicate
+/// compositor commands every second.
+pub fn current_status_without_layout() -> DuoStatus {
+    let mut status = sysfs::get_full_status();
+    let connection_type = sysfs::detect_connection_type();
+    status.keyboard_attached = keyboard_attached(&connection_type);
+    status.connection_type = connection_type;
+    let (wifi, bluetooth) = cached_radio_status();
+    status.wifi_enabled = wifi;
+    status.bluetooth_enabled = bluetooth;
+    status.fn_lock = crate::usb_media_remap_helper::load_fn_lock();
+    status.keyboard_battery = crate::runtime::keyboard_battery::cached_level();
+    status.mic_muted = crate::runtime::mic_led::cached_muted();
+    status
+}
+
+fn cached_radio_status() -> (bool, bool) {
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool, bool)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, wifi, bluetooth)) = *guard {
+        if at.elapsed() < RADIO_CACHE_TTL {
+            return (wifi, bluetooth);
+        }
+    }
+    let host = ProcessCommandRunner;
+    let wifi = wifi_enabled_with(&host);
+    let bluetooth = bluetooth_enabled_with(&host);
+    *guard = Some((Instant::now(), wifi, bluetooth));
+    (wifi, bluetooth)
 }
 
 pub fn apply_layout_to_status(status: &mut DuoStatus, layout: Option<&DisplayLayout>) {

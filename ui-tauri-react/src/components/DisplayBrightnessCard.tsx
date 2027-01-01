@@ -44,7 +44,7 @@ export default function DisplayBrightnessCard() {
     const timer = setInterval(() => {
       void reload();
       void refreshSettings(dispatch);
-    }, 2000);
+    }, 5000);
     return () => clearInterval(timer);
   }, [reload, dispatch]);
 

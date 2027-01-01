@@ -44,3 +44,5 @@ Thumbs.db
 
 # Coderly local analysis cache
 .coderly/
+.codegraph/
+.projectmem/

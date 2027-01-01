@@ -44,9 +44,8 @@ pub(crate) enum BluetoothHotkeyAction {
     Emoji,
     /// The lower-screen key: the daemon cycles the internal screens.
     ScreenCycle,
-    /// The ASUS hub key (F12): opens the Zenbook Duo Control Panel, the
-    /// counterpart of MyASUS, which the key opens on Windows.
-    ControlPanel,
+    /// The ASUS key (F12): toggles all touchscreens on or off.
+    ToggleTouch,
 }
 
 pub(crate) const REPORT_FN_LOCK: u8 = 0x4e; // Fn+Esc
@@ -932,7 +931,7 @@ pub(crate) fn parse_hotkey_report(report: &[u8]) -> Option<BluetoothHotkeyAction
         REPORT_SCREEN_ARROWS => Some(BluetoothHotkeyAction::Key(Key::KEY_PROG2)),
         REPORT_MIC_MUTE => Some(BluetoothHotkeyAction::Key(Key::KEY_MICMUTE)),
         REPORT_EMOJI => Some(BluetoothHotkeyAction::Emoji),
-        REPORT_ASUS_HUB => Some(BluetoothHotkeyAction::ControlPanel),
+        REPORT_ASUS_HUB => Some(BluetoothHotkeyAction::ToggleTouch),
         REPORT_SCREEN_TOGGLE => Some(BluetoothHotkeyAction::ScreenCycle),
         _ => None,
     }
@@ -971,9 +970,17 @@ fn handle_action(
             crate::usb_media_remap_helper::open_emoji_picker(user.as_deref());
             Ok(None)
         }
-        BluetoothHotkeyAction::ControlPanel => {
-            let user = std::env::var("ZENBOOK_DUO_USER").ok();
-            crate::usb_media_remap_helper::open_control_panel(user.as_deref());
+        BluetoothHotkeyAction::ToggleTouch => {
+            std::thread::spawn(|| {
+                let result = crate::runtime::client::request(
+                    crate::ipc::protocol::DaemonRequest::ToggleTouchscreens,
+                );
+                if !matches!(result, Ok(crate::ipc::protocol::DaemonResponse::Ack)) {
+                    let _ = logger::append_line(format!(
+                        "rust-daemon: Bluetooth touchscreen toggle failed: {result:?}"
+                    ));
+                }
+            });
             Ok(None)
         }
         BluetoothHotkeyAction::ScreenCycle => {
@@ -981,7 +988,7 @@ fn handle_action(
             // thread so the hotkey loop never waits for the layout change.
             std::thread::spawn(|| {
                 let result = crate::runtime::client::request(
-                    crate::ipc::protocol::DaemonRequest::CycleScreens,
+                    crate::ipc::protocol::DaemonRequest::ToggleSecondaryScreen,
                 );
                 if !matches!(result, Ok(crate::ipc::protocol::DaemonResponse::Ack)) {
                     let _ = logger::append_line(format!(
@@ -1106,7 +1113,7 @@ fn next_brightness_value(current: u32, max: u32, action: BluetoothHotkeyAction) 
         | BluetoothHotkeyAction::Key(_)
         | BluetoothHotkeyAction::Emoji
         | BluetoothHotkeyAction::ScreenCycle
-        | BluetoothHotkeyAction::ControlPanel => current,
+        | BluetoothHotkeyAction::ToggleTouch => current,
     }
 }
 
@@ -1160,7 +1167,7 @@ mod tests {
         assert_eq!(report(0x9c), Some(BluetoothHotkeyAction::Key(Key::KEY_PROG2)));
         assert_eq!(report(0x7c), Some(BluetoothHotkeyAction::Key(Key::KEY_MICMUTE)));
         assert_eq!(report(0x7e), Some(BluetoothHotkeyAction::Emoji));
-        assert_eq!(report(0x86), Some(BluetoothHotkeyAction::ControlPanel));
+        assert_eq!(report(0x86), Some(BluetoothHotkeyAction::ToggleTouch));
         assert_eq!(report(0x6a), Some(BluetoothHotkeyAction::ScreenCycle));
         // Fn+Esc and the 5a 3d battery-level reports are not hotkeys.
         assert_eq!(report(0x4e), None);

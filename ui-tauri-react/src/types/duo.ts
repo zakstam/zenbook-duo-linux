@@ -3,7 +3,19 @@ export type Orientation = "normal" | "left" | "right" | "inverted";
 export type RefreshPolicy = "fixed" | "dynamic";
 export type EventCategory = "USB" | "DISPLAY" | "KEYBOARD" | "NETWORK" | "ROTATION" | "BLUETOOTH" | "SERVICE";
 export type EventSeverity = "info" | "warning" | "error";
-export type ThemePreference = "system" | "light" | "dark";
+export type ThemePreference = "system" | "light" | "dark" | "custom";
+
+export interface CustomTheme {
+  background: string;
+  surface: string;
+  foreground: string;
+  muted: string;
+  accent: string;
+  onAccent: string;
+  border: string;
+  danger: string;
+  success: string;
+}
 
 export interface DuoStatus {
   keyboardAttached: boolean;
@@ -58,12 +70,16 @@ export interface DisplayMode {
   refreshRate: number;
 }
 
+export type PowerMode = "eco" | "equilibrated" | "supremacy" | "raw";
+export type BatteryMode = "normal" | "ac_only" | "long_session";
+
 export interface DuoSettings {
   defaultBacklight: number;
   defaultScale: number;
   autoDualScreen: boolean;
   syncBrightness: boolean;
   theme: ThemePreference;
+  customTheme: CustomTheme | null;
   usbMediaRemapEnabled: boolean;
   startOnBootMinimized: boolean;
   invertSensorRotation: boolean;
@@ -76,6 +92,18 @@ export interface DuoSettings {
   keyOverrides: Record<string, KeyOverride>;
   /** Pop-up/notification when the keyboard is attached or detached. */
   dockNotifications: boolean;
+  /** Light the mic-mute LED while the microphone is on instead of muted. */
+  invertMicLed: boolean;
+  /** Hide the tray icon; closing the window then quits the app. */
+  hideTrayIcon: boolean;
+  /** Active custom power mode (Shift+Super+P). */
+  powerMode: PowerMode;
+  /** Long-session charge threshold used by the Shift+Super+B battery modes. */
+  batteryChargeLow: number;
+  /** Three-state battery policy (Normal / AC only / Long session). */
+  batteryChargeMode: BatteryMode;
+  /** Threshold captured when AC-only mode was selected. */
+  batteryChargeHold: number;
 }
 
 /** A top-row key's replacement for its ASUS function; the plain F-key (Fn) never changes. */

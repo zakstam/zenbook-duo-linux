@@ -11,9 +11,8 @@ DUO_COMMON_MANUAL_DEPENDENCIES_HINT="usbutils, iio-sensor-proxy, systemd, upower
 # Keep these defaults aligned with DuoSettings::default in the Rust runtime and
 # DEFAULT_DUO_SETTINGS in the frontend.
 DUO_DEFAULT_BACKLIGHT=0
-# 1.67 stands for 5/3 (1728x1080 on the 2880x1800 panels); the app stores it as 5/3.
-# Offer only scales on the 1/120 grid that divide 2880x1800 evenly, or desktops change them.
-DUO_DEFAULT_SCALE=1.67
+# Any scale from 0.5 to 4.0 is accepted; 1.75 is the default.
+DUO_DEFAULT_SCALE=1.75
 DUO_DEFAULT_USB_MEDIA_REMAP_ENABLED=true
 DUO_DEFAULT_START_ON_BOOT_MINIMIZED=false
 DUO_INSTALLER_MARKS_SETUP_COMPLETED=true
@@ -128,11 +127,7 @@ backlight = data.get("defaultBacklight")
 show("backlight", backlight if isinstance(backlight, int) and 0 <= backlight <= 3 else None)
 scale = data.get("defaultScale")
 if isinstance(scale, (int, float)) and 0.5 <= scale <= 4:
-    # Saved as 5/3 or 4/3; asked as 1.67 or 1.33. Retired 1.66 and 1.75 become 1.67.
-    scale = round(scale, 2)
-    if abs(scale - 1.66) < 0.005 or abs(scale - 1.75) < 0.005:
-        scale = 1.67
-    show("scale", f"{scale:g}")
+    show("scale", f"{scale:.10g}")
 remap = data.get("usbMediaRemapEnabled")
 show("remap", ("true" if remap else "false") if isinstance(remap, bool) else None)
 PY
@@ -164,7 +159,7 @@ prompt_duo_defaults() {
   duo_prompt "What would you like to use for the default keyboard backlight brightness [0-3] (default: ${DEFAULT_BACKLIGHT})? " input
   DEFAULT_BACKLIGHT="${input:-${DEFAULT_BACKLIGHT}}"
 
-  duo_prompt "What would you like to use for monitor scale (1, 1.25, 1.33, 1.5, 1.67 or 2) (default: ${DEFAULT_SCALE})? " input
+  duo_prompt "What would you like to use for monitor scale (0.5-4.0, e.g. 1, 1.25, 1.33, 1.5, 1.67, 1.75 or 2) (default: ${DEFAULT_SCALE})? " input
   DEFAULT_SCALE="${input:-${DEFAULT_SCALE}}"
 
   local remap_answer=""
@@ -316,8 +311,17 @@ if settings_file.exists():
 data.setdefault("autoDualScreen", True)
 data.setdefault("syncBrightness", True)
 data.setdefault("theme", "system")
+data.setdefault("customTheme", None)
 data.setdefault("invertSensorRotation", False)
 data.setdefault("dockNotifications", True)
+data.setdefault("invertMicLed", False)
+data.setdefault("hideTrayIcon", False)
+data.setdefault("powerMode", "equilibrated")
+data.setdefault("batteryChargeLow", 75)
+if "batteryChargeMode" not in data:
+    data["batteryChargeMode"] = "long_session" if bool(data.get("batteryChargeLimited")) else "normal"
+data.pop("batteryChargeLimited", None)
+data.setdefault("batteryChargeHold", 80)
 
 data["defaultBacklight"] = default_backlight
 data["defaultScale"] = default_scale

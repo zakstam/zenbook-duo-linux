@@ -1,9 +1,13 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use crate::ipc::protocol::{DaemonRequest, DaemonResponse};
-use crate::models::DuoSettings;
+use crate::models::{
+    clamp_battery_charge_hold, clamp_battery_charge_low, BatteryMode, DuoSettings,
+};
 use crate::runtime::client;
 
 const AUTOSTART_FILE_NAME: &str = "zenbook-duo-control.desktop";
@@ -23,9 +27,7 @@ pub(crate) fn config_base_dir() -> PathBuf {
 }
 
 fn settings_path() -> PathBuf {
-    let config_dir = config_base_dir().join("zenbook-duo");
-    let _ = fs::create_dir_all(&config_dir);
-    config_dir.join("settings.json")
+    config_base_dir().join("zenbook-duo").join("settings.json")
 }
 
 fn autostart_path() -> PathBuf {
@@ -100,17 +102,75 @@ pub fn load_settings_local() -> DuoSettings {
         if v.get("setupCompleted").is_none() {
             settings.setup_completed = true;
         }
+        if v.get("batteryChargeMode").is_none() && settings.battery_charge_limited {
+            settings.battery_charge_mode = BatteryMode::LongSession;
+        }
     }
 
-    crate::features::display_layout::scale::migrate_settings_scales(&mut settings);
+    settings.battery_charge_low = clamp_battery_charge_low(settings.battery_charge_low);
+    settings.battery_charge_hold = clamp_battery_charge_hold(settings.battery_charge_hold);
+    settings.battery_charge_limited = false;
     settings
 }
 
-pub fn save_settings_local(settings: DuoSettings) -> Result<(), String> {
+pub fn save_settings_local(mut settings: DuoSettings) -> Result<(), String> {
+    settings.battery_charge_low = clamp_battery_charge_low(settings.battery_charge_low);
+    settings.battery_charge_hold = clamp_battery_charge_hold(settings.battery_charge_hold);
+    settings.battery_charge_limited = false;
     let path = settings_path();
     let json =
         serde_json::to_string_pretty(&settings).map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))
+    write_settings_file(&path, &json)
+}
+
+/// Write the settings file. The system daemon runs as root, so it hands the
+/// whole write to the target desktop user (via runuser) instead of writing a
+/// user-controlled path as root. This also avoids pathname-based chown.
+fn write_settings_file(path: &Path, json: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        let user = env::var("ZENBOOK_DUO_USER")
+            .map_err(|_| "ZENBOOK_DUO_USER is not set; refusing root settings write".to_string())?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| "settings path has no parent directory".to_string())?;
+        if !parent.is_dir() {
+            let status = Command::new("runuser")
+                .args(["-u", &user, "--", "mkdir", "-p", "--"])
+                .arg(parent)
+                .status()
+                .map_err(|e| format!("Create settings directory as {user}: {e}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "Create settings directory as {user} failed: {status}"
+                ));
+            }
+        }
+        let mut child = Command::new("runuser")
+            .args(["-u", &user, "--", "tee", "--"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Write settings as {user}: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(json.as_bytes())
+                .map_err(|e| format!("Write settings stdin as {user}: {e}"))?;
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Wait for settings write as {user}: {e}"))?;
+        if !status.success() {
+            return Err(format!("Write settings as {user} failed: {status}"));
+        }
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Create settings directory: {e}"))?;
+    }
+    fs::write(path, json).map_err(|e| format!("Write error: {e}"))
 }
 
 #[tauri::command]
@@ -132,9 +192,10 @@ fn save_settings_daemon_result(response: Result<DaemonResponse, String>) -> Resu
 }
 
 #[tauri::command]
-pub fn save_settings(settings: DuoSettings) -> Result<(), String> {
+pub fn save_settings(settings: DuoSettings, app: tauri::AppHandle) -> Result<(), String> {
     sync_autostart_entry(&settings)?;
     save_settings_local(settings.clone())?;
+    crate::apply_tray_visibility(&app, !settings.hide_tray_icon);
 
     save_settings_daemon_result(client::request(DaemonRequest::SaveSettings { settings }))
 }

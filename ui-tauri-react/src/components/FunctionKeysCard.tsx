@@ -21,7 +21,7 @@ function topRow(desktop: Desktop | null, hardwareFnLock: boolean): { key: string
     { key: "F5", label: "Brightness down" },
     { key: "F6", label: "Brightness up" },
     { key: "F7", label: "Share", detail: "Super+P" },
-    { key: "F8", label: "Screen arrows", detail: "XF86Launch2" },
+    { key: "F8", label: "Move window", detail: "Moves the active window to the second screen" },
     {
       key: "F9",
       label: "Mic mute",
@@ -30,12 +30,15 @@ function topRow(desktop: Desktop | null, hardwareFnLock: boolean): { key: string
     },
     { key: "F10", label: "Bluetooth", detail: "The keyboard's own pairing button; sends nothing to the computer" },
     { key: "F11", label: "Emoji picker" },
-    { key: "F12", label: "ASUS hub", detail: "Opens this Control Panel (MyASUS on Windows)" },
+    { key: "F12", label: "Toggle touch", detail: "Turns both touchscreens on or off" },
     {
       key: "Screen",
       label: "Screen key",
-      // The screen cycle is GNOME's; elsewhere the key does nothing unless set here.
-      detail: desktop === "gnome" ? "Right of F12: cycles the screens" : "Right of F12: does nothing unless set here",
+      // The screen toggle is GNOME/KDE's; elsewhere the key does nothing unless set here.
+      detail:
+        desktop === "gnome" || desktop === "kde"
+          ? "Right of F12: toggles the second screen"
+          : "Right of F12: does nothing unless set here",
     },
   ];
 }

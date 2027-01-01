@@ -225,12 +225,31 @@ fi
 for service_name in \
   'SYSTEM_SERVICE_NAME="zenbook-duo-rust-daemon.service"' \
   'LIFECYCLE_SERVICE_NAME="zenbook-duo-rust-lifecycle.service"' \
-  'USER_SERVICE_NAME="zenbook-duo-session-agent.service"'; do
+  'USER_SERVICE_NAME="zenbook-duo-session-agent.service"' \
+  'LOGIN_LAYOUT_SERVICE_NAME="zenbook-duo-login-layout.service"'; do
   if ! grep -q "${service_name}" "${ROOT_DIR}/install-rust-runtime.sh"; then
     echo "FAIL: runtime installer should keep service name ${service_name}" >&2
     exit 1
   fi
 done
+
+if ! grep -Fq 'resources/zenbook-duo-osd.qml' "${ROOT_DIR}/install-rust-runtime.sh"; then
+  echo "FAIL: runtime installer should install the KDE OSD QML asset" >&2
+  exit 1
+fi
+
+if [ ! -f "${ROOT_DIR}/ui-tauri-react/src-tauri/resources/zenbook-duo-osd.qml" ]; then
+  echo "FAIL: KDE OSD QML asset is missing" >&2
+  exit 1
+fi
+
+if ! grep -Fq 'zenbook-duo-login-layout.sh' "${ROOT_DIR}/install-rust-runtime.sh" \
+  || ! grep -Fq 'Before=display-manager.service' "${ROOT_DIR}/install-rust-runtime.sh" \
+  || ! grep -Fq 'Environment=ZENBOOK_DUO_HOME=${TARGET_HOME}' "${ROOT_DIR}/install-rust-runtime.sh" \
+  || ! grep -Fq 'zenbook-duo-login-layout.service' "${ROOT_DIR}/uninstall.sh"; then
+  echo "FAIL: runtime installer should install the pre-login layout sync service" >&2
+  exit 1
+fi
 
 if ! grep -q 'Installed Rust runtime versions:' "${ROOT_DIR}/install-rust-runtime.sh"; then
   echo "FAIL: runtime installer should print installed runtime versions" >&2
@@ -303,13 +322,13 @@ remap_default_output="$(bash --noprofile --norc -c '
   duo_prompt() { printf -v "$2" ""; }
 
   DEFAULT_BACKLIGHT=0
-  DEFAULT_SCALE=1.67
+  DEFAULT_SCALE=1.75
   USB_MEDIA_REMAP_ENABLED=false
   prompt_duo_defaults
   printf "%s\n" "${USB_MEDIA_REMAP_ENABLED}"
 
   DEFAULT_BACKLIGHT=0
-  DEFAULT_SCALE=1.67
+  DEFAULT_SCALE=1.75
   USB_MEDIA_REMAP_ENABLED=true
   prompt_duo_defaults
   printf "%s\n" "${USB_MEDIA_REMAP_ENABLED}"
@@ -392,18 +411,48 @@ from pathlib import Path
 settings = json.loads(Path(sys.argv[1]).read_text())
 expected = {
     "defaultBacklight": 0,
-    "defaultScale": 1.67,
+    "defaultScale": 1.75,
     "usbMediaRemapEnabled": True,
     "startOnBootMinimized": False,
     "setupCompleted": True,
     "autoDualScreen": True,
     "syncBrightness": True,
     "theme": "system",
+    "customTheme": None,
     "dockNotifications": True,
+    "invertMicLed": False,
+    "hideTrayIcon": False,
+    "powerMode": "equilibrated",
+    "batteryChargeLow": 75,
+    "batteryChargeMode": "normal",
+    "batteryChargeHold": 80,
 }
 for key, value in expected.items():
     if settings.get(key) != value:
         raise SystemExit(f"{key} expected {value!r}, got {settings.get(key)!r}")
+PY
+
+# Legacy toggle without a saved mode must migrate to long_session, and the
+# legacy key must disappear. An explicit mode must be left untouched.
+echo '{"batteryChargeLow": 75, "batteryChargeLimited": true}' > "${temp_home}/.config/zenbook-duo/settings.json"
+write_duo_settings_defaults
+python3 - "${temp_home}/.config/zenbook-duo/settings.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+settings = json.loads(Path(sys.argv[1]).read_text())
+assert settings.get("batteryChargeMode") == "long_session", settings
+assert "batteryChargeLimited" not in settings, settings
+PY
+echo '{"batteryChargeLow": 75, "batteryChargeLimited": true, "batteryChargeMode": "normal"}' > "${temp_home}/.config/zenbook-duo/settings.json"
+write_duo_settings_defaults
+python3 - "${temp_home}/.config/zenbook-duo/settings.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+settings = json.loads(Path(sys.argv[1]).read_text())
+assert settings.get("batteryChargeMode") == "normal", settings
+assert "batteryChargeLimited" not in settings, settings
 PY
 EOF
 
@@ -460,10 +509,10 @@ saved_defaults_output="$(bash --noprofile --norc -c '
   source "'"${ROOT_DIR}"'/setup-common.sh"
   home="$(mktemp -d)"
   mkdir -p "${home}/.config/zenbook-duo"
-  echo "{\"defaultBacklight\": 2, \"defaultScale\": 1.6666666666666667, \"usbMediaRemapEnabled\": false}" \
+  echo "{\"defaultBacklight\": 2, \"defaultScale\": 1.75, \"usbMediaRemapEnabled\": false}" \
     > "${home}/.config/zenbook-duo/settings.json"
   TARGET_HOME="${home}"
-  DEFAULT_BACKLIGHT=0 DEFAULT_SCALE=1.67 USB_MEDIA_REMAP_ENABLED=true
+  DEFAULT_BACKLIGHT=0 DEFAULT_SCALE=1.75 USB_MEDIA_REMAP_ENABLED=true
   load_duo_saved_defaults
   printf "%s %s %s\n" "${DEFAULT_BACKLIGHT}" "${DEFAULT_SCALE}" "${USB_MEDIA_REMAP_ENABLED}"
   DEFAULT_BACKLIGHT=0 DEFAULT_SCALE=1.25 USB_MEDIA_REMAP_ENABLED=true DUO_GIVEN_SCALE=1
@@ -475,7 +524,7 @@ saved_defaults_output="$(bash --noprofile --norc -c '
   exit 1
 }
 
-if [[ "${saved_defaults_output}" != $'2 1.67 false\n2 1.25 false' ]]; then
+if [[ "${saved_defaults_output}" != $'2 1.75 false\n2 1.25 false' ]]; then
   echo "FAIL: a reinstall should default to the saved settings, unless given explicitly" >&2
   printf 'Got:\n%s\n' "${saved_defaults_output}" >&2
   exit 1

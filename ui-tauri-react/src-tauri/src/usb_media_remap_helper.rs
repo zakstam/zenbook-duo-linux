@@ -16,7 +16,7 @@ use crate::runtime::mic_chord::{request_step, ChordKey, MicChord};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -497,7 +497,7 @@ fn handle_vendor_report(
             state.held = Some(key);
         }
         Some(BluetoothHotkeyAction::Emoji) => open_emoji_picker(args.user.as_deref()),
-        Some(BluetoothHotkeyAction::ControlPanel) => open_control_panel(args.user.as_deref()),
+        Some(BluetoothHotkeyAction::ToggleTouch) => request_toggle_touchscreens(),
         Some(BluetoothHotkeyAction::ScreenCycle) => request_screen_cycle(),
         None => {}
     }
@@ -886,13 +886,31 @@ fn open_consumer_node(grabbed: &Path) -> Option<Device> {
 /// internal screens. Runs in a thread so key handling never waits for it.
 pub(crate) fn request_screen_cycle() {
     std::thread::spawn(|| {
-        match crate::runtime::client::request(crate::ipc::protocol::DaemonRequest::CycleScreens) {
+        match crate::runtime::client::request(
+            crate::ipc::protocol::DaemonRequest::ToggleSecondaryScreen,
+        ) {
             Ok(crate::ipc::protocol::DaemonResponse::Ack) => {}
             Ok(crate::ipc::protocol::DaemonResponse::Error { message }) => {
                 log_error(&format!("Screen cycle failed: {message}"))
             }
             Ok(other) => log_error(&format!("Unexpected screen cycle response: {other:?}")),
             Err(err) => log_error(&format!("Screen cycle request failed: {err}")),
+        }
+    });
+}
+
+/// The ASUS key (F12): toggle all touchscreens through the daemon.
+pub(crate) fn request_toggle_touchscreens() {
+    std::thread::spawn(|| {
+        match crate::runtime::client::request(
+            crate::ipc::protocol::DaemonRequest::ToggleTouchscreens,
+        ) {
+            Ok(crate::ipc::protocol::DaemonResponse::Ack) => {}
+            Ok(crate::ipc::protocol::DaemonResponse::Error { message }) => {
+                log_error(&format!("Touchscreen toggle failed: {message}"))
+            }
+            Ok(other) => log_error(&format!("Unexpected touchscreen toggle response: {other:?}")),
+            Err(err) => log_error(&format!("Touchscreen toggle request failed: {err}")),
         }
     });
 }
@@ -1149,6 +1167,39 @@ fn cycle_backlight() -> Option<u8> {
     None
 }
 
+fn executable_in_path(name: &str) -> bool {
+    env::var_os("PATH")
+        .map(|path| env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+        .unwrap_or(false)
+}
+
+fn running_for_uid(uid: u32, name: &str) -> bool {
+    Command::new("pgrep")
+        .arg("-u")
+        .arg(uid.to_string())
+        .arg("-x")
+        .arg(name)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+fn emoji_picker_program(uid: u32) -> &'static str {
+    let has_plasma = executable_in_path("plasma-emojier");
+    let has_gnome = executable_in_path("gnome-characters");
+    let kde_running = running_for_uid(uid, "kwin_wayland")
+        || running_for_uid(uid, "plasmashell");
+    if has_plasma && (kde_running || !has_gnome) {
+        "plasma-emojier"
+    } else if has_gnome {
+        "gnome-characters"
+    } else if has_plasma {
+        "plasma-emojier"
+    } else {
+        "gnome-characters"
+    }
+}
+
 pub(crate) fn open_emoji_picker(user: Option<&str>) {
     let user = match user {
         Some(u) => u,
@@ -1160,20 +1211,12 @@ pub(crate) fn open_emoji_picker(user: Option<&str>) {
         _ => return,
     };
 
-    let is_running = Command::new("pgrep")
-        .arg("-u")
-        .arg(uid.to_string())
-        .arg("-x")
-        .arg("gnome-characters")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    if is_running {
+    let program = emoji_picker_program(uid);
+    if running_for_uid(uid, program) {
         return;
     }
 
-    launch_in_user_session(user, uid, &["gnome-characters"]);
+    launch_in_user_session(user, uid, &[program]);
 }
 
 /// Starts a program for `user` as an app of their own session (a transient
@@ -1181,8 +1224,13 @@ pub(crate) fn open_emoji_picker(user: Option<&str>) {
 /// run in the daemon's system service, outside the login session (logind
 /// and portals don't know it), and be stopped whenever the daemon restarts.
 pub(crate) fn launch_in_user_session(user: &str, uid: u32, program: &[&str]) {
-    let child = user_session_command(user, uid)
-        .args(["systemd-run", "--user", "--quiet", "--collect", "--"])
+    let mut command = user_session_command(user, uid);
+    command.args(["systemd-run", "--user", "--quiet", "--collect"]);
+    for (key, value) in user_session_env(uid) {
+        command.arg(format!("--setenv={key}={value}"));
+    }
+    let child = command
+        .arg("--")
         .args(program)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1199,23 +1247,60 @@ pub(crate) fn launch_in_user_session(user: &str, uid: u32, program: &[&str]) {
     }
 }
 
-/// The ASUS hub key: opens the Zenbook Duo Control Panel (or brings it to
-/// the front; it runs as a single instance), as MyASUS on Windows.
-pub(crate) fn open_control_panel(user: Option<&str>) {
-    let Some(user) = user else {
-        return;
-    };
-    let Ok(Some(account)) = nix::unistd::User::from_name(user) else {
-        return;
-    };
-    launch_in_user_session(user, account.uid.as_raw(), &["zenbook-duo-control"]);
+fn user_session_env(uid: u32) -> Vec<(String, String)> {
+    let runtime_dir = format!("/run/user/{uid}");
+    let mut vars = vec![
+        ("XDG_RUNTIME_DIR".to_string(), runtime_dir.clone()),
+        (
+            "DBUS_SESSION_BUS_ADDRESS".to_string(),
+            format!("unix:path={runtime_dir}/bus"),
+        ),
+    ];
+    if let Some(wayland) = find_wayland_display(&runtime_dir) {
+        vars.push(("WAYLAND_DISPLAY".to_string(), wayland));
+    }
+    if let Some(display) = find_x11_display() {
+        vars.push(("DISPLAY".to_string(), display));
+    }
+    vars
+}
+
+fn find_wayland_display(runtime_dir: &str) -> Option<String> {
+    let entries = fs::read_dir(runtime_dir).ok()?;
+    let mut found: Vec<(SystemTime, String)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !name.starts_with("wayland-") || name.ends_with(".lock") {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            if !meta.file_type().is_socket() {
+                return None;
+            }
+            Some((meta.modified().unwrap_or(UNIX_EPOCH), name))
+        })
+        .collect();
+    found.sort_by_key(|(modified, _)| *modified);
+    found.pop().map(|(_, name)| name)
+}
+
+fn find_x11_display() -> Option<String> {
+    let entries = fs::read_dir("/tmp/.X11-unix").ok()?;
+    let mut displays: Vec<u32> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let number = name.strip_prefix('X')?;
+            number.parse::<u32>().ok()
+        })
+        .collect();
+    displays.sort_unstable();
+    displays.first().map(|number| format!(":{number}"))
 }
 
 /// A command that runs as `user` inside their desktop session (dbus + display env).
 pub(crate) fn user_session_command(user: &str, uid: u32) -> Command {
-    let runtime_dir = format!("/run/user/{uid}");
-    let bus_address = format!("unix:path={runtime_dir}/bus");
-
     let mut cmd = if nix::unistd::Uid::current().is_root() {
         let mut cmd = Command::new("runuser");
         cmd.arg("-u").arg(user).arg("--").arg("env");
@@ -1223,14 +1308,8 @@ pub(crate) fn user_session_command(user: &str, uid: u32) -> Command {
     } else {
         Command::new("env")
     };
-
-    cmd.arg(format!("XDG_RUNTIME_DIR={runtime_dir}"))
-        .arg(format!("DBUS_SESSION_BUS_ADDRESS={bus_address}"));
-
-    if Path::new(&format!("{runtime_dir}/wayland-0")).exists() {
-        cmd.arg("WAYLAND_DISPLAY=wayland-0");
-    } else if Path::new("/tmp/.X11-unix/X0").exists() {
-        cmd.arg("DISPLAY=:0");
+    for (key, value) in user_session_env(uid) {
+        cmd.arg(format!("{key}={value}"));
     }
     cmd
 }
