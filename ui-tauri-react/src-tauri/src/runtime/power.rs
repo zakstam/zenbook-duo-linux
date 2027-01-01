@@ -138,6 +138,18 @@ pub(crate) fn effective_charge_limit(settings: &DuoSettings) -> u8 {
     }
 }
 
+/// The threshold actually written to the EC. While RAW is active it must never
+/// drop below the current battery percentage; the saved Long-session limit is
+/// preserved and takes effect again when RAW exits.
+pub(crate) fn charge_limit_for(settings: &DuoSettings, battery_percent: Option<u8>) -> u8 {
+    let limit = effective_charge_limit(settings);
+    if settings.power_mode == PowerMode::Raw {
+        limit.max(battery_percent.unwrap_or(0).min(100))
+    } else {
+        limit
+    }
+}
+
 pub(crate) fn sanitize_settings(
     settings: &mut DuoSettings,
     ac_online: bool,
@@ -178,10 +190,15 @@ fn write_if_changed(path: &str, wanted: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Apply all available hardware limits for the current mode.
-/// Battery threshold and fan profile are independent of the RAPL backend;
-/// only the power-limit writes require the RAPL MMIO zone.
-pub(crate) fn apply_settings(settings: &DuoSettings) -> Result<(), String> {
+fn apply_charge_limit(settings: &DuoSettings) -> Result<(), String> {
+    write_if_changed(
+        CHARGE_LIMIT_PATH,
+        &charge_limit_for(settings, battery_percent()).to_string(),
+    )
+    .map(|_| ())
+}
+
+fn apply_power_limits(settings: &DuoSettings) -> Result<(), String> {
     let target = target_for(settings.power_mode);
     let mut first_error: Option<String> = None;
     let mut record = |result: Result<bool, String>| {
@@ -192,10 +209,6 @@ pub(crate) fn apply_settings(settings: &DuoSettings) -> Result<(), String> {
         }
     };
 
-    record(write_if_changed(
-        CHARGE_LIMIT_PATH,
-        &effective_charge_limit(settings).to_string(),
-    ));
     record(write_if_changed(PLATFORM_PROFILE_PATH, target.fan_profile));
     if std::path::Path::new(RAPL_MMIO).is_dir() {
         record(write_if_changed(PL1_PATH, &target.pl1_uw.to_string()));
@@ -208,6 +221,15 @@ pub(crate) fn apply_settings(settings: &DuoSettings) -> Result<(), String> {
         Some(err) => Err(err),
         None => Ok(()),
     }
+}
+
+/// Apply all available hardware limits for the current mode.
+/// Battery threshold and fan/power limits are applied independently; only
+/// power requests fail when the RAPL MMIO zone is missing.
+pub(crate) fn apply_settings(settings: &DuoSettings) -> Result<(), String> {
+    let charge = apply_charge_limit(settings);
+    let power = apply_power_limits(settings);
+    charge.and(power)
 }
 
 pub(crate) fn status_for(settings: &DuoSettings) -> PowerStatus {
@@ -228,7 +250,7 @@ pub(crate) fn status_for(settings: &DuoSettings) -> PowerStatus {
         battery_mode: settings.battery_charge_mode,
         battery_charge_low: clamp_battery_charge_low(settings.battery_charge_low),
         battery_charge_hold: clamp_battery_charge_hold(settings.battery_charge_hold),
-        battery_charge_limit: effective_charge_limit(settings),
+        battery_charge_limit: charge_limit_for(settings, battery),
         pl1_uw: target.pl1_uw,
         pl2_uw: target.pl2_uw,
     }
@@ -239,8 +261,15 @@ pub(crate) async fn get_status(state: &Arc<RwLock<RuntimeState>>) -> PowerStatus
     status_for(&settings)
 }
 
+#[derive(Clone, Copy)]
+enum ApplyKind {
+    Power,
+    Battery,
+}
+
 async fn save_and_apply(
     state: &Arc<RwLock<RuntimeState>>,
+    kind: ApplyKind,
     mutate: impl FnOnce(&mut DuoSettings, bool, Option<u8>) -> Result<(), String>,
 ) -> Result<PowerStatus, String> {
     let lock = lock_power().await;
@@ -267,7 +296,10 @@ async fn save_and_apply(
         persist_state(&guard);
         (guard.settings.clone(), fallback_toast)
     };
-    let applied = apply_settings(&settings);
+    let applied = match kind {
+        ApplyKind::Power => apply_settings(&settings),
+        ApplyKind::Battery => apply_charge_limit(&settings),
+    };
     drop(lock);
     if let Some(label) = fallback_toast {
         let _ = SessionBridge::request(
@@ -282,7 +314,7 @@ async fn save_and_apply(
 }
 
 pub(crate) async fn cycle_mode(state: &Arc<RwLock<RuntimeState>>) -> Result<PowerStatus, String> {
-    save_and_apply(state, |settings, ac, battery| {
+    save_and_apply(state, ApplyKind::Power, |settings, ac, battery| {
         settings.power_mode = next_mode(settings.power_mode, ac, battery);
         Ok(())
     })
@@ -293,7 +325,7 @@ pub(crate) async fn set_mode(
     state: &Arc<RwLock<RuntimeState>>,
     mode: PowerMode,
 ) -> Result<PowerStatus, String> {
-    save_and_apply(state, move |settings, ac, battery| {
+    save_and_apply(state, ApplyKind::Power, move |settings, ac, battery| {
         if settings.power_mode == mode {
             return Ok(());
         }
@@ -321,7 +353,7 @@ fn next_battery_mode(current: BatteryMode) -> BatteryMode {
 pub(crate) async fn cycle_battery_mode(
     state: &Arc<RwLock<RuntimeState>>,
 ) -> Result<PowerStatus, String> {
-    save_and_apply(state, |settings, _ac, battery| {
+    save_and_apply(state, ApplyKind::Battery, |settings, _ac, battery| {
         let mut next = next_battery_mode(settings.battery_charge_mode);
         if next == BatteryMode::AcOnly && !ac_only_allowed(battery) {
             next = next_battery_mode(next);
@@ -340,7 +372,7 @@ pub(crate) async fn set_battery_mode(
     state: &Arc<RwLock<RuntimeState>>,
     mode: BatteryMode,
 ) -> Result<PowerStatus, String> {
-    save_and_apply(state, move |settings, _ac, battery| {
+    save_and_apply(state, ApplyKind::Battery, move |settings, _ac, battery| {
         // Clicking the already-active tile must not recapture the AC-only hold.
         if settings.battery_charge_mode == mode {
             return Ok(());
@@ -503,6 +535,26 @@ mod tests {
         s.battery_charge_hold = 83;
         s.power_mode = PowerMode::Raw;
         assert_eq!(effective_charge_limit(&s), 83);
+    }
+
+    #[test]
+    fn raw_never_writes_a_threshold_below_the_current_battery() {
+        let mut s = settings(PowerMode::Raw);
+        s.battery_charge_mode = BatteryMode::LongSession;
+        s.battery_charge_low = 75;
+        assert_eq!(charge_limit_for(&s, Some(90)), 90);
+        assert_eq!(charge_limit_for(&s, Some(75)), 75);
+        assert_eq!(charge_limit_for(&s, Some(70)), 75);
+        assert_eq!(charge_limit_for(&s, None), 75);
+        assert_eq!(s.battery_charge_low, 75);
+
+        s.power_mode = PowerMode::Supremacy;
+        assert_eq!(charge_limit_for(&s, Some(90)), 75);
+
+        let mut ac_only = settings(PowerMode::Raw);
+        ac_only.battery_charge_mode = BatteryMode::AcOnly;
+        ac_only.battery_charge_hold = 80;
+        assert_eq!(charge_limit_for(&ac_only, Some(85)), 85);
     }
 
     #[test]
