@@ -17,6 +17,9 @@ use commands::events::create_event_buffer;
 
 const TRAY_ID: &str = "zenbook-duo";
 static ALLOW_EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WINDOW_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WINDOW_PENDING_SHOW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -115,6 +118,7 @@ pub fn run() {
             commands::usb_media_remap::usb_media_remap_toggle_pause,
             commands::touchscreen::list_touchscreens,
             commands::touchscreen::set_touchscreen_enabled,
+            ui_ready,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -139,10 +143,13 @@ pub(crate) fn apply_tray_visibility(app: &tauri::AppHandle, visible: bool) {
 /// Show the window, creating it on first use so a tray-only start does not
 /// load a hidden WebKit view (kept for the rest of the process afterwards).
 fn show_main_window(app: &tauri::AppHandle) {
+    let ready = std::sync::atomic::Ordering::SeqCst;
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        if WINDOW_READY.load(ready) {
+            reveal_main_window(&window);
+        } else {
+            WINDOW_PENDING_SHOW.store(true, ready);
+        }
         return;
     }
 
@@ -152,13 +159,31 @@ fn show_main_window(app: &tauri::AppHandle) {
     };
     match tauri::WebviewWindowBuilder::from_config(app, &config) {
         Ok(builder) => match builder.build() {
-            Ok(window) => {
-                let _ = window.show();
-                let _ = window.set_focus();
+            Ok(_window) => {
+                // Keep the window hidden until the frontend has loaded the
+                // saved theme; showing it earlier flashes the default theme.
+                WINDOW_PENDING_SHOW.store(true, ready);
             }
             Err(err) => log::error!("Failed to create main window: {err}"),
         },
         Err(err) => log::error!("Failed to prepare main window: {err}"),
+    }
+}
+
+fn reveal_main_window(window: &tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+#[tauri::command]
+fn ui_ready(app: tauri::AppHandle) {
+    let ordering = std::sync::atomic::Ordering::SeqCst;
+    WINDOW_READY.store(true, ordering);
+    if WINDOW_PENDING_SHOW.swap(false, ordering) {
+        if let Some(window) = app.get_webview_window("main") {
+            reveal_main_window(&window);
+        }
     }
 }
 

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStoreInit, useStoreSelector } from "@/lib/store";
+import { notifyUiReady } from "@/lib/tauri";
 import Sidebar from "@/components/Sidebar";
 import TitleBar from "@/components/TitleBar";
 import Status from "@/pages/Status";
@@ -48,8 +49,9 @@ export default function App() {
   const customTheme = useStoreSelector((s) => s.settings.customTheme);
   const setupCompleted = useStoreSelector((s) => s.settings.setupCompleted);
   const { setTheme } = useTheme();
+  const uiReadySent = useRef(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     applyCustomThemeToDocument(customTheme, themePreference === "custom");
   }, [customTheme, themePreference]);
 
@@ -61,8 +63,16 @@ export default function App() {
 
     async function applyThemePreference() {
       const theme = await resolveThemeForPreference(themePreference, customTheme);
-      if (!cancelled) {
-        setTheme(theme);
+      if (cancelled) return;
+      setTheme(theme);
+      if (theme === "light" || theme === "dark") {
+        document.documentElement.classList.toggle("dark", theme === "dark");
+      }
+      if (!uiReadySent.current) {
+        uiReadySent.current = true;
+        void notifyUiReady().catch((err) => {
+          console.warn("Failed to notify UI ready:", err);
+        });
       }
     }
 

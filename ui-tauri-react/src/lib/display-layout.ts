@@ -1,4 +1,5 @@
 import type { DisplayInfo, DisplayLayout } from "@/types/duo";
+import { canonicalDisplayScale } from "@/shared/display-scales";
 
 export const DISPLAY_CANVAS_SCALE = 0.12;
 export const TOP_DISPLAY_CONNECTOR = "eDP-1";
@@ -41,15 +42,19 @@ function stackedLogicalHeight(display: DisplayInfo) {
 }
 
 export function normalizeDuoDisplays(layout: DisplayLayout): DisplayLayout {
-  const topDisplay = layout.displays.find((display) => display.connector === TOP_DISPLAY_CONNECTOR);
+  const displays = layout.displays.map((display) => ({
+    ...display,
+    scale: canonicalDisplayScale(display.scale),
+  }));
+  const topDisplay = displays.find((display) => display.connector === TOP_DISPLAY_CONNECTOR);
   if (!topDisplay) {
-    return layout;
+    return { displays };
   }
 
   const topLogicalHeight = stackedLogicalHeight(topDisplay);
 
   return {
-    displays: layout.displays.map((display) => {
+    displays: displays.map((display) => {
       if (display.connector === TOP_DISPLAY_CONNECTOR) {
         return { ...display, x: 0, y: 0 };
       }

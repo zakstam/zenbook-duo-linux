@@ -149,9 +149,15 @@ pub fn get_display_layout() -> Result<DisplayLayout, String> {
     adapters::with_display_adapter(detect_backend(), |adapter| adapter.layout())
 }
 
+fn prepare_display_layout(layout: &DisplayLayout) -> DisplayLayout {
+    let mut layout = layout.clone();
+    crate::features::display_layout::scale::migrate_layout_scales(&mut layout);
+    normalize_display_layout(layout)
+}
+
 /// Apply a display layout through the selected compositor Adapter.
 pub fn apply_display_layout(layout: &DisplayLayout) -> Result<(), String> {
-    let normalized = normalize_display_layout(layout.clone());
+    let normalized = prepare_display_layout(layout);
     adapters::with_display_adapter(detect_backend(), |adapter| {
         adapter.apply_layout(&normalized)
     })
@@ -333,6 +339,24 @@ mod tests {
     fn formats_mode_ids_without_trailing_zeroes() {
         assert_eq!(mode_id(2880, 1800, 120.0), "2880x1800@120");
         assert_eq!(mode_id(2880, 1800, 60.001), "2880x1800@60.001");
+    }
+
+    #[test]
+    fn prepare_layout_migrates_retired_scale_before_stacking() {
+        let mut layout = DisplayLayout {
+            displays: vec![
+                test_display(PRIMARY_INTERNAL_CONNECTOR),
+                test_display(SECONDARY_INTERNAL_CONNECTOR),
+            ],
+        };
+        for display in &mut layout.displays {
+            display.scale = 1.75;
+        }
+
+        let prepared = prepare_display_layout(&layout);
+        assert!((prepared.displays[0].scale - 5.0 / 3.0).abs() < 1e-9);
+        assert!((prepared.displays[1].scale - 5.0 / 3.0).abs() < 1e-9);
+        assert_eq!(prepared.displays[1].y, 1080);
     }
 
     #[test]
