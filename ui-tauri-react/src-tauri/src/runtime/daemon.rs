@@ -157,13 +157,10 @@ match payload {
         status: commands::usb_media_remap::get_status(),
     },
     DaemonRequest::SaveSettings { mut settings } => {
-        crate::runtime::power::sanitize_settings(
-            &mut settings,
-            crate::runtime::power::ac_online(),
-            crate::runtime::power::battery_percent(),
-        );
+        let lock = crate::runtime::power::lock_power().await;
         let applied = {
             let mut guard = state.write().await;
+            crate::runtime::power::merge_saved_preferences(&guard.settings, &mut settings);
             crate::runtime::key_overrides::publish(&settings.key_overrides);
             guard.settings = settings;
             guard.touch();
@@ -173,11 +170,12 @@ match payload {
             drop(guard);
             crate::runtime::power::apply_settings(&snapshot)
         };
-        crate::runtime::mic_led::refresh();
-        match applied {
-            Ok(()) => DaemonResponse::Ack,
-            Err(message) => DaemonResponse::Error { message },
+        drop(lock);
+        if let Err(err) = applied {
+            log::warn!("power apply failed after settings save: {err}");
         }
+        crate::runtime::mic_led::refresh();
+        DaemonResponse::Ack
     }
     DaemonRequest::GetPowerStatus => {
         let status = crate::runtime::power::get_status(&state).await;

@@ -323,7 +323,9 @@ data.setdefault("invertMicLed", False)
 data.setdefault("hideTrayIcon", False)
 data.setdefault("powerMode", "equilibrated")
 data.setdefault("batteryChargeLow", 75)
-data.setdefault("batteryChargeMode", "normal")
+if "batteryChargeMode" not in data:
+    data["batteryChargeMode"] = "long_session" if bool(data.get("batteryChargeLimited")) else "normal"
+data.pop("batteryChargeLimited", None)
 data.setdefault("batteryChargeHold", 80)
 
 data["defaultBacklight"] = default_backlight

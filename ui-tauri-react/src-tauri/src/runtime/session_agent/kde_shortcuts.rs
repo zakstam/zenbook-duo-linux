@@ -2,9 +2,9 @@
 //! both on -> top only -> bottom only -> both on, with a clickable OSD.
 //!
 //! Shift+Super+P cycles the four custom power modes (Eco, Equilibrated,
-//! Supremacy, RAW) and shows the 3 s clickable power OSD; RAW is skipped and
-//! greyed out when unavailable. Shift+Super+B toggles the battery charge limit
-//! between the configured low value and 100% and shows a toast.
+//! Supremacy, RAW) and shows the clickable power OSD; RAW is skipped and
+//! greyed out when unavailable. Shift+Super+B opens the clickable battery
+//! selector (Normal, AC only, Long session) without changing the active mode.
 //!
 //! KScreen owns Meta+P by default, so the session agent disables KScreen's
 //! "Switch Display" action and registers its own KGlobalAccel action on
@@ -215,6 +215,9 @@ async fn run_once() -> Result<(), String> {
     tokio::pin!(hold_timer);
     let close_timer = tokio::time::sleep(DISABLED_TIMER);
     tokio::pin!(close_timer);
+    let mut power_refresh = tokio::time::interval(Duration::from_millis(500));
+    power_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    power_refresh.tick().await;
 
     loop {
         tokio::select! {
@@ -289,7 +292,7 @@ async fn run_once() -> Result<(), String> {
                     continue;
                 }
                 if action == BATTERY_ACTION {
-                    match request_power(DaemonRequest::CycleBatteryMode) {
+                    match request_power(DaemonRequest::GetPowerStatus) {
                         Ok(status) => match power_osd_dir() {
                             Ok(dir) => {
                                 if let Err(err) = write_battery_marker(&dir, &status) {
@@ -339,7 +342,7 @@ async fn run_once() -> Result<(), String> {
                         },
                         Err(err) => {
                             session_agent_log_warn(format!(
-                                "KDE battery mode shortcut failed: {err}"
+                                "KDE battery shortcut failed: {err}"
                             ));
                             super::show_osd_feedback(
                                 "dialog-error-symbolic",
@@ -439,6 +442,34 @@ async fn run_once() -> Result<(), String> {
                     &mut osd_pid,
                 );
             }
+            _ = power_refresh.tick(), if osd_pid.is_some_and(process_alive)
+                && (power_menu.is_some() || battery_menu.is_some()) => {
+                if let Ok(status) = request_power(DaemonRequest::GetPowerStatus) {
+                    if let Ok(dir) = power_osd_dir() {
+                        if power_menu.is_some() {
+                            if let Err(err) = write_power_marker(
+                                &dir,
+                                status.mode,
+                                status.raw_available,
+                            ) {
+                                session_agent_log_warn(format!(
+                                    "KDE power OSD refresh failed: {err}"
+                                ));
+                            } else {
+                                power_menu = Some(status.mode);
+                            }
+                        } else if battery_menu.is_some() {
+                            if let Err(err) = write_battery_marker(&dir, &status) {
+                                session_agent_log_warn(format!(
+                                    "KDE battery OSD refresh failed: {err}"
+                                ));
+                            } else {
+                                battery_menu = Some(status.battery_mode);
+                            }
+                        }
+                    }
+                }
+            }
             result = osd_rx.recv() => {
                 let Some((osd_generation, code)) = result else {
                     return Err("OSD result channel closed".into());
@@ -447,53 +478,49 @@ async fn run_once() -> Result<(), String> {
                     continue;
                 }
                 osd_pid = None;
-                if let Some(current_mode) = power_menu.take() {
+                if power_menu.take().is_some() {
                     if let Ok(dir) = power_osd_dir() {
                         clear_power_markers(&dir);
                     }
                     if let Some(mode) = code.and_then(PowerMode::from_osd_code) {
-                        if mode != current_mode {
-                            match request_power(DaemonRequest::SetPowerMode { mode }) {
-                                Ok(status) => {
-                                    let label = format!("Power mode: {}", status.mode.label());
-                                    if kde_osd::show_toast(&label).is_err() {
-                                        super::show_osd_feedback(
-                                            "battery-good-symbolic",
-                                            &label,
-                                        );
-                                    }
-                                }
-                                Err(err) => {
-                                    session_agent_log_warn(format!(
-                                        "KDE power mode selection failed: {err}"
-                                    ));
+                        match request_power(DaemonRequest::SetPowerMode { mode }) {
+                            Ok(status) => {
+                                let label = format!("Power mode: {}", status.mode.label());
+                                if kde_osd::show_toast(&label).is_err() {
                                     super::show_osd_feedback(
-                                        "dialog-error-symbolic",
-                                        "Power mode unavailable",
+                                        "battery-good-symbolic",
+                                        &label,
                                     );
                                 }
+                            }
+                            Err(err) => {
+                                session_agent_log_warn(format!(
+                                    "KDE power mode selection failed: {err}"
+                                ));
+                                super::show_osd_feedback(
+                                    "dialog-error-symbolic",
+                                    "Power mode unavailable",
+                                );
                             }
                         }
                     }
                     continue;
                 }
-                if let Some(current_mode) = battery_menu.take() {
+                if battery_menu.take().is_some() {
                     if let Ok(dir) = power_osd_dir() {
                         clear_battery_markers(&dir);
                     }
                     if let Some(mode) = code.and_then(BatteryMode::from_osd_code) {
-                        if mode != current_mode {
-                            if let Err(err) =
-                                request_power(DaemonRequest::SetBatteryMode { mode })
-                            {
-                                session_agent_log_warn(format!(
-                                    "KDE battery mode selection failed: {err}"
-                                ));
-                                super::show_osd_feedback(
-                                    "dialog-error-symbolic",
-                                    "Battery mode unavailable",
-                                );
-                            }
+                        if let Err(err) =
+                            request_power(DaemonRequest::SetBatteryMode { mode })
+                        {
+                            session_agent_log_warn(format!(
+                                "KDE battery mode selection failed: {err}"
+                            ));
+                            super::show_osd_feedback(
+                                "dialog-error-symbolic",
+                                "Battery mode unavailable",
+                            );
                         }
                     }
                     continue;

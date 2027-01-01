@@ -431,6 +431,29 @@ for key, value in expected.items():
     if settings.get(key) != value:
         raise SystemExit(f"{key} expected {value!r}, got {settings.get(key)!r}")
 PY
+
+# Legacy toggle without a saved mode must migrate to long_session, and the
+# legacy key must disappear. An explicit mode must be left untouched.
+echo '{"batteryChargeLow": 75, "batteryChargeLimited": true}' > "${temp_home}/.config/zenbook-duo/settings.json"
+write_duo_settings_defaults
+python3 - "${temp_home}/.config/zenbook-duo/settings.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+settings = json.loads(Path(sys.argv[1]).read_text())
+assert settings.get("batteryChargeMode") == "long_session", settings
+assert "batteryChargeLimited" not in settings, settings
+PY
+echo '{"batteryChargeLow": 75, "batteryChargeLimited": true, "batteryChargeMode": "normal"}' > "${temp_home}/.config/zenbook-duo/settings.json"
+write_duo_settings_defaults
+python3 - "${temp_home}/.config/zenbook-duo/settings.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+settings = json.loads(Path(sys.argv[1]).read_text())
+assert settings.get("batteryChargeMode") == "normal", settings
+assert "batteryChargeLimited" not in settings, settings
+PY
 EOF
 
 bash "${temp_root}/settings-defaults-test.sh" "${ROOT_DIR}/setup-common.sh" "${temp_root}" || {

@@ -8,16 +8,25 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, MutexGuard, RwLock};
 use tokio::time::MissedTickBehavior;
 
 use crate::ipc::protocol::SessionCommand;
 use crate::models::{
     clamp_battery_charge_hold, clamp_battery_charge_low, BatteryMode, DuoSettings, EventCategory,
-    HardwareEvent, PowerMode, PowerStatus, RAW_ENTER_MIN_BATTERY, RAW_EXIT_MIN_BATTERY,
+    HardwareEvent, PowerMode, PowerStatus, MIN_BATTERY_CHARGE_HOLD, RAW_ENTER_MIN_BATTERY,
+    RAW_EXIT_MIN_BATTERY,
 };
 use crate::runtime::daemon::{persist_state, save_user_settings, session_bridge::SessionBridge};
 use crate::runtime::state::RuntimeState;
+
+static POWER_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+
+/// Serializes settings snapshot/update and the matching sysfs writes across
+/// the watcher, mode requests, and generic SaveSettings calls.
+pub(crate) async fn lock_power() -> MutexGuard<'static, ()> {
+    POWER_LOCK.get_or_init(|| Mutex::new(())).lock().await
+}
 
 const RAPL_MMIO: &str = "/sys/class/powercap/intel-rapl-mmio:0";
 const PL1_PATH: &str = "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw";
@@ -78,6 +87,28 @@ pub(crate) fn raw_should_exit(ac_online: bool, battery_percent: Option<u8>) -> b
     !ac_online || battery_percent.is_none_or(|level| level < RAW_EXIT_MIN_BATTERY)
 }
 
+pub(crate) fn ac_only_allowed(battery_percent: Option<u8>) -> bool {
+    battery_percent.is_some_and(|level| level >= MIN_BATTERY_CHARGE_HOLD)
+}
+
+fn raw_fallback_reason(ac_online: bool, _battery_percent: Option<u8>) -> &'static str {
+    if ac_online {
+        "battery below 30%"
+    } else {
+        "AC disconnected"
+    }
+}
+
+/// Preferences saves must not overwrite power/battery mode transitions owned
+/// by the daemon, which enforce RAW and AC-only admission rules.
+pub(crate) fn merge_saved_preferences(current: &DuoSettings, incoming: &mut DuoSettings) {
+    incoming.power_mode = current.power_mode;
+    incoming.battery_charge_mode = current.battery_charge_mode;
+    incoming.battery_charge_hold = current.battery_charge_hold;
+    incoming.battery_charge_low = clamp_battery_charge_low(incoming.battery_charge_low);
+    incoming.battery_charge_limited = false;
+}
+
 /// Pressing the shortcut advances one step. RAW is skipped when it cannot be
 /// entered (no AC, or battery below 40%).
 pub(crate) fn next_mode(
@@ -107,7 +138,11 @@ pub(crate) fn effective_charge_limit(settings: &DuoSettings) -> u8 {
     }
 }
 
-pub(crate) fn sanitize_settings(settings: &mut DuoSettings, ac_online: bool, battery_percent: Option<u8>) {
+pub(crate) fn sanitize_settings(
+    settings: &mut DuoSettings,
+    ac_online: bool,
+    battery_percent: Option<u8>,
+) {
     settings.battery_charge_low = clamp_battery_charge_low(settings.battery_charge_low);
     settings.battery_charge_hold = clamp_battery_charge_hold(settings.battery_charge_hold);
     settings.battery_charge_limited = false;
@@ -117,7 +152,9 @@ pub(crate) fn sanitize_settings(settings: &mut DuoSettings, ac_online: bool, bat
 }
 
 fn read_trim(path: &str) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 fn read_u8(path: &str) -> Option<u8> {
@@ -141,18 +178,36 @@ fn write_if_changed(path: &str, wanted: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Apply all hardware limits for the current mode and charge-limit toggle.
-/// Only writes values that differ from what sysfs already reports.
+/// Apply all available hardware limits for the current mode.
+/// Battery threshold and fan profile are independent of the RAPL backend;
+/// only the power-limit writes require the RAPL MMIO zone.
 pub(crate) fn apply_settings(settings: &DuoSettings) -> Result<(), String> {
-    if !std::path::Path::new(RAPL_MMIO).is_dir() {
-        return Err(format!("missing RAPL MMIO zone at {RAPL_MMIO}"));
-    }
     let target = target_for(settings.power_mode);
-    write_if_changed(PL1_PATH, &target.pl1_uw.to_string())?;
-    write_if_changed(PL2_PATH, &target.pl2_uw.to_string())?;
-    write_if_changed(PLATFORM_PROFILE_PATH, target.fan_profile)?;
-    write_if_changed(CHARGE_LIMIT_PATH, &effective_charge_limit(settings).to_string())?;
-    Ok(())
+    let mut first_error: Option<String> = None;
+    let mut record = |result: Result<bool, String>| {
+        if let Err(err) = result {
+            if first_error.is_none() {
+                first_error = Some(err);
+            }
+        }
+    };
+
+    record(write_if_changed(
+        CHARGE_LIMIT_PATH,
+        &effective_charge_limit(settings).to_string(),
+    ));
+    record(write_if_changed(PLATFORM_PROFILE_PATH, target.fan_profile));
+    if std::path::Path::new(RAPL_MMIO).is_dir() {
+        record(write_if_changed(PL1_PATH, &target.pl1_uw.to_string()));
+        record(write_if_changed(PL2_PATH, &target.pl2_uw.to_string()));
+    } else if first_error.is_none() {
+        first_error = Some(format!("missing RAPL MMIO zone at {RAPL_MMIO}"));
+    }
+
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 pub(crate) fn status_for(settings: &DuoSettings) -> PowerStatus {
@@ -186,26 +241,50 @@ pub(crate) async fn get_status(state: &Arc<RwLock<RuntimeState>>) -> PowerStatus
 
 async fn save_and_apply(
     state: &Arc<RwLock<RuntimeState>>,
-    mutate: impl FnOnce(&mut DuoSettings),
+    mutate: impl FnOnce(&mut DuoSettings, bool, Option<u8>) -> Result<(), String>,
 ) -> Result<PowerStatus, String> {
-    let settings = {
+    let lock = lock_power().await;
+    let ac = ac_online();
+    let battery = battery_percent();
+    let (settings, fallback_toast) = {
         let mut guard = state.write().await;
-        mutate(&mut guard.settings);
-        sanitize_settings(&mut guard.settings, ac_online(), battery_percent());
+        mutate(&mut guard.settings, ac, battery)?;
+        let requested_raw = guard.settings.power_mode == PowerMode::Raw;
+        sanitize_settings(&mut guard.settings, ac, battery);
+        let fallback_toast = if requested_raw && guard.settings.power_mode == PowerMode::Supremacy {
+            let reason = raw_fallback_reason(ac, battery);
+            guard.push_recent_event(HardwareEvent::warning(
+                EventCategory::Service,
+                format!("RAW ended ({reason}); switched to Supremacy"),
+                "rust-daemon",
+            ));
+            Some(format!("RAW ended: {reason}. Switched to Supremacy"))
+        } else {
+            None
+        };
         guard.touch();
         save_user_settings(&guard);
         persist_state(&guard);
-        guard.settings.clone()
+        (guard.settings.clone(), fallback_toast)
     };
-    apply_settings(&settings)?;
+    let applied = apply_settings(&settings);
+    drop(lock);
+    if let Some(label) = fallback_toast {
+        let _ = SessionBridge::request(
+            state.clone(),
+            SessionCommand::ShowPowerToast { label },
+            false,
+        )
+        .await;
+    }
+    applied?;
     Ok(status_for(&settings))
 }
 
 pub(crate) async fn cycle_mode(state: &Arc<RwLock<RuntimeState>>) -> Result<PowerStatus, String> {
-    let ac = ac_online();
-    let battery = battery_percent();
-    save_and_apply(state, |settings| {
+    save_and_apply(state, |settings, ac, battery| {
         settings.power_mode = next_mode(settings.power_mode, ac, battery);
+        Ok(())
     })
     .await
 }
@@ -214,17 +293,19 @@ pub(crate) async fn set_mode(
     state: &Arc<RwLock<RuntimeState>>,
     mode: PowerMode,
 ) -> Result<PowerStatus, String> {
-    let ac = ac_online();
-    let battery = battery_percent();
-    if mode == PowerMode::Raw && !raw_entry_allowed(ac, battery) {
-        return Err(if !ac {
-            "RAW requires AC power".into()
-        } else {
-            format!("RAW requires at least {RAW_ENTER_MIN_BATTERY}% battery")
-        });
-    }
-    save_and_apply(state, |settings| {
+    save_and_apply(state, move |settings, ac, battery| {
+        if settings.power_mode == mode {
+            return Ok(());
+        }
+        if mode == PowerMode::Raw && !raw_entry_allowed(ac, battery) {
+            return Err(if !ac {
+                "RAW requires AC power".into()
+            } else {
+                format!("RAW requires at least {RAW_ENTER_MIN_BATTERY}% battery")
+            });
+        }
         settings.power_mode = mode;
+        Ok(())
     })
     .await
 }
@@ -240,13 +321,17 @@ fn next_battery_mode(current: BatteryMode) -> BatteryMode {
 pub(crate) async fn cycle_battery_mode(
     state: &Arc<RwLock<RuntimeState>>,
 ) -> Result<PowerStatus, String> {
-    let battery = battery_percent();
-    save_and_apply(state, |settings| {
-        settings.battery_charge_mode = next_battery_mode(settings.battery_charge_mode);
-        if settings.battery_charge_mode == BatteryMode::AcOnly {
-            settings.battery_charge_hold =
-                clamp_battery_charge_hold(battery.unwrap_or(80));
+    save_and_apply(state, |settings, _ac, battery| {
+        let mut next = next_battery_mode(settings.battery_charge_mode);
+        if next == BatteryMode::AcOnly && !ac_only_allowed(battery) {
+            next = next_battery_mode(next);
         }
+        settings.battery_charge_mode = next;
+        if next == BatteryMode::AcOnly {
+            settings.battery_charge_hold =
+                clamp_battery_charge_hold(battery.expect("ac_only_allowed checked Some"));
+        }
+        Ok(())
     })
     .await
 }
@@ -255,13 +340,22 @@ pub(crate) async fn set_battery_mode(
     state: &Arc<RwLock<RuntimeState>>,
     mode: BatteryMode,
 ) -> Result<PowerStatus, String> {
-    let battery = battery_percent();
-    save_and_apply(state, |settings| {
+    save_and_apply(state, move |settings, _ac, battery| {
+        // Clicking the already-active tile must not recapture the AC-only hold.
+        if settings.battery_charge_mode == mode {
+            return Ok(());
+        }
+        if mode == BatteryMode::AcOnly && !ac_only_allowed(battery) {
+            return Err(format!(
+                "AC only requires at least {MIN_BATTERY_CHARGE_HOLD}% battery"
+            ));
+        }
         settings.battery_charge_mode = mode;
         if mode == BatteryMode::AcOnly {
             settings.battery_charge_hold =
-                clamp_battery_charge_hold(battery.unwrap_or(80));
+                clamp_battery_charge_hold(battery.expect("ac_only_allowed checked Some"));
         }
+        Ok(())
     })
     .await
 }
@@ -274,6 +368,7 @@ pub(crate) fn start(state: Arc<RwLock<RuntimeState>>) {
 
         loop {
             interval.tick().await;
+            let lock = lock_power().await;
             let ac = ac_online();
             let battery = battery_percent();
             let mut fallback_toast: Option<String> = None;
@@ -282,20 +377,16 @@ pub(crate) fn start(state: Arc<RwLock<RuntimeState>>) {
             let settings = if current.power_mode == PowerMode::Raw && raw_should_exit(ac, battery) {
                 let mut guard = state.write().await;
                 if guard.settings.power_mode == PowerMode::Raw && raw_should_exit(ac, battery) {
-                    let reason = if !ac {
-                        "AC disconnected"
-                    } else {
-                        "battery below 30%"
-                    };
+                    let reason = raw_fallback_reason(ac, battery);
                     guard.settings.power_mode = PowerMode::Supremacy;
                     guard.touch();
-                    save_user_settings(&guard);
-                    persist_state(&guard);
                     guard.push_recent_event(HardwareEvent::warning(
                         EventCategory::Service,
                         format!("RAW ended ({reason}); switched to Supremacy"),
                         "rust-daemon",
                     ));
+                    save_user_settings(&guard);
+                    persist_state(&guard);
                     fallback_toast = Some(format!("RAW ended: {reason}. Switched to Supremacy"));
                 }
                 guard.settings.clone()
@@ -303,7 +394,9 @@ pub(crate) fn start(state: Arc<RwLock<RuntimeState>>) {
                 current
             };
 
-            match apply_settings(&settings) {
+            let applied = apply_settings(&settings);
+            drop(lock);
+            match applied {
                 Ok(()) => last_error = None,
                 Err(err) => {
                     if last_error.as_deref() != Some(err.as_str()) {
@@ -423,6 +516,38 @@ mod tests {
             next_battery_mode(BatteryMode::LongSession),
             BatteryMode::Normal
         );
+    }
+
+    #[test]
+    fn ac_only_rejected_below_supported_minimum() {
+        assert!(!ac_only_allowed(None));
+        assert!(!ac_only_allowed(Some(19)));
+        assert!(ac_only_allowed(Some(20)));
+        assert!(ac_only_allowed(Some(80)));
+    }
+
+    #[test]
+    fn generic_save_keeps_daemon_owned_modes_and_hold() {
+        let current = DuoSettings {
+            power_mode: PowerMode::Raw,
+            battery_charge_mode: BatteryMode::AcOnly,
+            battery_charge_hold: 67,
+            ..DuoSettings::default()
+        };
+        let mut incoming = DuoSettings {
+            power_mode: PowerMode::Eco,
+            battery_charge_mode: BatteryMode::Normal,
+            battery_charge_hold: 90,
+            battery_charge_low: 50,
+            battery_charge_limited: true,
+            ..DuoSettings::default()
+        };
+        merge_saved_preferences(&current, &mut incoming);
+        assert_eq!(incoming.power_mode, PowerMode::Raw);
+        assert_eq!(incoming.battery_charge_mode, BatteryMode::AcOnly);
+        assert_eq!(incoming.battery_charge_hold, 67);
+        assert_eq!(incoming.battery_charge_low, 70);
+        assert!(!incoming.battery_charge_limited);
     }
 
     #[test]

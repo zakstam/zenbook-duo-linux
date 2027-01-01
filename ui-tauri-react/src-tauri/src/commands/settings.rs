@@ -1,6 +1,8 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use crate::ipc::protocol::{DaemonRequest, DaemonResponse};
 use crate::models::{
@@ -25,9 +27,7 @@ pub(crate) fn config_base_dir() -> PathBuf {
 }
 
 fn settings_path() -> PathBuf {
-    let config_dir = config_base_dir().join("zenbook-duo");
-    let _ = fs::create_dir_all(&config_dir);
-    config_dir.join("settings.json")
+    config_base_dir().join("zenbook-duo").join("settings.json")
 }
 
 fn autostart_path() -> PathBuf {
@@ -121,35 +121,57 @@ pub fn save_settings_local(mut settings: DuoSettings) -> Result<(), String> {
     let path = settings_path();
     let json =
         serde_json::to_string_pretty(&settings).map_err(|e| format!("Serialize error: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Write error: {e}"))?;
-    chown_to_target_user(&path);
-    Ok(())
+    write_settings_file(&path, &json)
 }
 
-/// The system daemon runs as root but writes the user's settings file. Keep
-/// the file owned by the desktop user so the Control Panel can still edit it.
-fn chown_to_target_user(path: &std::path::Path) {
+/// Write the settings file. The system daemon runs as root, so it hands the
+/// whole write to the target desktop user (via runuser) instead of writing a
+/// user-controlled path as root. This also avoids pathname-based chown.
+fn write_settings_file(path: &Path, json: &str) -> Result<(), String> {
     #[cfg(unix)]
-    unsafe {
-        if libc::geteuid() != 0 {
-            return;
+    if unsafe { libc::geteuid() } == 0 {
+        let user = env::var("ZENBOOK_DUO_USER")
+            .map_err(|_| "ZENBOOK_DUO_USER is not set; refusing root settings write".to_string())?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| "settings path has no parent directory".to_string())?;
+        if !parent.is_dir() {
+            let status = Command::new("runuser")
+                .args(["-u", &user, "--", "mkdir", "-p", "--"])
+                .arg(parent)
+                .status()
+                .map_err(|e| format!("Create settings directory as {user}: {e}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "Create settings directory as {user} failed: {status}"
+                ));
+            }
         }
-        let uid = env::var("ZENBOOK_DUO_UID")
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok());
-        let gid = env::var("ZENBOOK_DUO_GID")
-            .ok()
-            .and_then(|v| v.parse::<u32>().ok());
-        let (Some(uid), Some(gid)) = (uid, gid) else {
-            return;
-        };
-        use std::os::unix::ffi::OsStrExt;
-        if let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) {
-            let _ = libc::chown(c_path.as_ptr(), uid, gid);
+        let mut child = Command::new("runuser")
+            .args(["-u", &user, "--", "tee", "--"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Write settings as {user}: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(json.as_bytes())
+                .map_err(|e| format!("Write settings stdin as {user}: {e}"))?;
         }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Wait for settings write as {user}: {e}"))?;
+        if !status.success() {
+            return Err(format!("Write settings as {user} failed: {status}"));
+        }
+        return Ok(());
     }
-    #[cfg(not(unix))]
-    let _ = path;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Create settings directory: {e}"))?;
+    }
+    fs::write(path, json).map_err(|e| format!("Write error: {e}"))
 }
 
 #[tauri::command]

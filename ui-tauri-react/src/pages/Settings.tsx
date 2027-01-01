@@ -327,7 +327,7 @@ export default function Settings() {
 
         <SettingRow
           label="Long-session battery limit"
-          description="Used by the Long session battery mode (Shift+Super+B); minimum 70%"
+          description="Used by the Long session battery mode (Shift+Super+B on KDE); minimum 70%"
         >
           <Select
             value={String(localSettings.batteryChargeLow)}
@@ -337,20 +337,22 @@ export default function Settings() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {[70, 75, 80, 85, 90, 95].map((value) => (
-                <SelectItem key={value} value={String(value)}>
-                  {value}%
-                </SelectItem>
-              ))}
+              {Array.from(new Set([70, 75, 80, 85, 90, 95, localSettings.batteryChargeLow]))
+                .sort((a, b) => a - b)
+                .map((value) => (
+                  <SelectItem key={value} value={String(value)}>
+                    {value}%
+                  </SelectItem>
+                ))}
             </SelectContent>
           </Select>
         </SettingRow>
 
         <p className="mt-4 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
-          Shift+Super+B opens the battery OSD: Normal (100%), AC only (hold at the current level),
-          and Long session (the limit above). Shift+Super+P cycles Eco → Equilibrated → Supremacy
-          → RAW; RAW needs AC and at least 40% battery and falls back to Supremacy when AC is
-          unplugged or the battery drops below 30%.
+          On KDE, Shift+Super+B opens the battery OSD: Normal (100%), AC only (hold at the current
+          level), and Long session (the limit above). Shift+Super+P cycles Eco → Equilibrated →
+          Supremacy → RAW; RAW needs AC and at least 40% battery and falls back to Supremacy when
+          AC is unplugged or the battery drops below 30%.
         </p>
       </div>
 
